@@ -204,12 +204,18 @@ public class ScreenCaptureService extends Service {
                         ? (threatVx * bestVx + threatVy * bestVy) / (oldSpeed * newSpeed) : -1f;
                 float speedRatio = oldSpeed > 0
                         ? newSpeed / oldSpeed : 1f;
+                // A real projectile approaching the player should have a reasonably
+                // continuous time-to-impact estimate. Reject unrelated moving effects
+                // that happen to cross the same screen area for a frame.
+                float expectedThreatTime = Math.max(0f, threatTime - predictionDt);
+                float impactTimeError = Math.abs(bestT - expectedThreatTime);
                 float allowedError = Math.min(width, height)
                         * (missedThreatFrames > 0 ? 0.055f : 0.035f);
                 boolean sameTrack = sameThreatFrames > 0
                         && trajectoryError < allowedError
                         && directionAgreement > 0.72f
-                        && speedRatio > 0.45f && speedRatio < 2.20f;
+                        && speedRatio > 0.45f && speedRatio < 2.20f
+                        && impactTimeError < (missedThreatFrames > 0 ? 0.28f : 0.20f);
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
