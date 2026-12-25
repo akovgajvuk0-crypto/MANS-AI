@@ -24,7 +24,7 @@ import java.util.List;
 public class ScreenCaptureService extends Service {
     private static final String CHANNEL = "mansai_capture";
     private static final int GRID_W = 384, GRID_H = 216;
-    private static final float MIN_SPEED = 320f;
+    private static final float MIN_SPEED = 70f;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -46,9 +46,11 @@ public class ScreenCaptureService extends Service {
         final float x, y;
         final int area;
         final int boxW, boxH;
-        Blob(float x, float y, int area, int boxW, int boxH) {
+        final int colorClass;
+        Blob(float x, float y, int area, int boxW, int boxH, int colorClass) {
             this.x = x; this.y = y; this.area = area;
             this.boxW = boxW; this.boxH = boxH;
+            this.colorClass = colorClass;
         }
     }
 
@@ -116,12 +118,15 @@ public class ScreenCaptureService extends Service {
             int pixelStride = plane.getPixelStride(), rowStride = plane.getRowStride();
             int width = image.getWidth(), height = image.getHeight();
             int sx = Math.max(1, width / GRID_W), sy = Math.max(1, height / GRID_H);
-            boolean[][] mask = new boolean[GRID_H][GRID_W];
+            // Keep color families in separate masks encoded as one byte grid:
+            // 1=orange/yellow shots, 2=bright white projectiles/trails,
+            // 3=red projectiles, 4=other saturated colors.
+            // This prevents an orange shot from merging with the robot's large red glow.
+            byte[][] colorMask = new byte[GRID_H][GRID_W];
             boolean[][] greenMask = new boolean[GRID_H][GRID_W];
 
-            // Read four points inside each grid cell instead of one. Small orange/yellow
-            // shots can otherwise fall between samples and disappear during downscaling.
-            // The separate bright-green mask locates the player's green name tag.
+            // Sample four points per grid cell so tiny shots do not disappear
+            // between samples when the 2400x1080 screen is reduced to 384x216.
             int ox1 = Math.max(0, sx / 4), ox2 = Math.min(sx - 1, (sx * 3) / 4);
             int oy1 = Math.max(0, sy / 4), oy2 = Math.min(sy - 1, (sy * 3) / 4);
             for (int gy = 8; gy < GRID_H - 18; gy++) {
@@ -132,7 +137,8 @@ public class ScreenCaptureService extends Service {
                     float normX = gx / (float) GRID_W;
                     if (normX < 0.10f || normX > 0.90f) continue;
                     int xBase = gx * sx;
-                    int projectileVotes = 0, greenVotes = 0;
+                    int orangeVotes = 0, whiteVotes = 0;
+                    int redVotes = 0, otherVotes = 0, greenVotes = 0;
                     for (int sample = 0; sample < 4; sample++) {
                         int px = xBase + ((sample & 1) == 0 ? ox1 : ox2);
                         int py = yBase + ((sample & 2) == 0 ? oy1 : oy2);
@@ -143,17 +149,41 @@ public class ScreenCaptureService extends Service {
                         int b = buffer.get(index + 2) & 255;
                         int max = Math.max(r, Math.max(g, b));
                         int min = Math.min(r, Math.min(g, b));
-                        if (max > 135 && max - min > 72) projectileVotes++;
+                        int saturation = max - min;
+
+                        boolean orange = r > 150 && g > 55
+                                && r > g * 1.12f && g > b * 1.08f && r - b > 80;
+                        boolean white = min > 165 && max > 195 && saturation < 90;
+                        boolean red = r > 145 && r > g * 1.25f
+                                && r > b * 1.10f && saturation > 55;
+                        if (orange) orangeVotes++;
+                        else if (white) whiteVotes++;
+                        else if (red) redVotes++;
+                        else if (max > 165 && saturation > 90) otherVotes++;
+
                         if (g > 190 && g > r * 1.6f + 20f && g > b * 1.5f + 20f) {
                             greenVotes++;
                         }
                     }
-                    mask[gy][gx] = projectileVotes >= 1;
-                    greenMask[gy][gx] = greenVotes >= 1;
+
+                    // A warm shot takes priority over adjacent glow pixels.
+                    // Other classes remain isolated, so they cannot inflate its blob.
+                    if (orangeVotes > 0) colorMask[gy][gx] = 1;
+                    else if (whiteVotes > 0) colorMask[gy][gx] = 2;
+                    else if (redVotes > 0) colorMask[gy][gx] = 3;
+                    else if (otherVotes > 0) colorMask[gy][gx] = 4;
+                    greenMask[gy][gx] = greenVotes > 0;
                 }
             }
 
-            List<Blob> blobs = findBlobs(mask, sx, sy);
+            List<Blob> blobs = findBlobs(colorMask, sx, sy);
+            int orangeObjects = 0, whiteObjects = 0, redObjects = 0, otherObjects = 0;
+            for (Blob blob : blobs) {
+                if (blob.colorClass == 1) orangeObjects++;
+                else if (blob.colorClass == 2) whiteObjects++;
+                else if (blob.colorClass == 3) redObjects++;
+                else otherObjects++;
+            }
             float[] detectedPlayer = findPlayerAnchor(greenMask, sx, sy, width, height);
             if (detectedPlayer != null) {
                 if (!hasPlayerAnchor || now - playerAnchorLastSeen > 1500) {
@@ -197,6 +227,7 @@ public class ScreenCaptureService extends Service {
                 for (int i = 0; i < previousBlobs.size(); i++) {
                     if (used[i]) continue;
                     Blob prev = previousBlobs.get(i);
+                    if (prev.colorClass != blob.colorClass) continue;
                     float dist = (float) Math.hypot(blob.x - prev.x, blob.y - prev.y);
                     float areaPenalty = Math.abs(blob.area - prev.area) * 1.8f;
                     float score = dist + areaPenalty;
@@ -207,7 +238,6 @@ public class ScreenCaptureService extends Service {
                     }
                 }
                 if (match < 0) continue;
-                used[match] = true;
                 Blob prev = previousBlobs.get(match);
                 float vx = (blob.x - prev.x) / dt;
                 float vy = (blob.y - prev.y) / dt;
@@ -218,6 +248,7 @@ public class ScreenCaptureService extends Service {
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
                         / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
                 if (shapeRatio > 3.5f) continue;
+                used[match] = true;
                 // The distance limit was already enforced while matching. Do not
                 // apply a second, smaller fixed limit here: it made valid tracks
                 // mathematically impossible at the actual capture interval.
@@ -322,8 +353,10 @@ public class ScreenCaptureService extends Service {
             previousBlobs = blobs;
 
             boolean confirmed = foundThreat && sameThreatFrames >= 3;
-            String status = "Игрок найден; объектов: " + blobs.size()
-                    + ", движущихся: " + movingCandidates + "\n";
+            String status = "Игрок найден; оранж.: " + orangeObjects
+                    + ", белые: " + whiteObjects + ", красн.: " + redObjects
+                    + ", другие: " + otherObjects
+                    + "\nДвижущихся: " + movingCandidates + "\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
                 if (speed < MIN_SPEED) {
@@ -428,13 +461,14 @@ public class ScreenCaptureService extends Service {
         return best;
     }
 
-    private List<Blob> findBlobs(boolean[][] mask, int sx, int sy) {
+    private List<Blob> findBlobs(byte[][] mask, int sx, int sy) {
         List<Blob> result = new ArrayList<>();
         boolean[][] seen = new boolean[GRID_H][GRID_W];
         int[] qx = new int[GRID_W * GRID_H], qy = new int[GRID_W * GRID_H];
         for (int y = 8; y < GRID_H - 18; y++) {
             for (int x = 4; x < GRID_W - 4; x++) {
-                if (!mask[y][x] || seen[y][x]) continue;
+                if (mask[y][x] == 0 || seen[y][x]) continue;
+                byte colorClass = mask[y][x];
                 int head = 0, tail = 0;
                 qx[tail] = x; qy[tail++] = y; seen[y][x] = true;
                 long sumX = 0, sumY = 0;
@@ -448,14 +482,14 @@ public class ScreenCaptureService extends Service {
                         if (ox == 0 && oy == 0) continue;
                         int nx = cx + ox, ny = cy + oy;
                         if (nx < 4 || nx >= GRID_W - 4 || ny < 8 || ny >= GRID_H - 18
-                                || seen[ny][nx] || !mask[ny][nx]) continue;
+                                || seen[ny][nx] || mask[ny][nx] != colorClass) continue;
                         seen[ny][nx] = true; qx[tail] = nx; qy[tail++] = ny;
                     }
                 }
                 int boxW = maxX - minX + 1, boxH = maxY - minY + 1;
                 if (area >= 1 && area <= 32 && boxW <= 8 && boxH <= 8) {
                     result.add(new Blob((sumX / (float) area) * sx,
-                            (sumY / (float) area) * sy, area, boxW, boxH));
+                            (sumY / (float) area) * sy, area, boxW, boxH, colorClass));
                 }
             }
         }
