@@ -265,8 +265,6 @@ public class ScreenCaptureService extends Service {
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 if (missDistance > collisionRadius) continue;
-                collisionCandidates++;
-
                 // Require a compact projectile-like shape, not a long health bar or robot.
                 if (blob.area > 48 || blob.area < 1) continue;
                 if (blob.boxW > 10 || blob.boxH > 10) continue;
@@ -274,6 +272,7 @@ public class ScreenCaptureService extends Service {
                 // exclusion tighter so nearby incoming shots are not discarded.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
                         < Math.min(width, height) * 0.025f) continue;
+                collisionCandidates++;
                 boolean continuesCurrentTrack = false;
                 if (sameThreatFrames > 0) {
                     float predictionDt = dt * (missedThreatFrames + 1);
@@ -391,7 +390,7 @@ public class ScreenCaptureService extends Service {
                     dodgeLockUntil = now + 1100;
                 }
                 status += "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
-                        + "/3; столкновение через "
+                        + "/2; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
                 if (threatTime <= 0.72f && now - lastDodge > 320
                         && getSharedPreferences("mansai", MODE_PRIVATE)
@@ -403,8 +402,8 @@ public class ScreenCaptureService extends Service {
                 }
             } else if (foundThreat) {
                 status += "Возможная опасная траектория (" + sameThreatFrames
-                        + "/3). Ожидаю подтверждения, движения нет.";
-            } else if (missedThreatFrames == 1 && sameThreatFrames >= 3) {
+                        + "/2). Ожидаю второй кадр подтверждения.";
+            } else if (missedThreatFrames == 1 && sameThreatFrames >= 2) {
                 status += "Краткий пропуск кадра. Проверяю продолжение прежней траектории.";
             } else {
                 status += "Опасный снаряд не подтверждён. Джойстик не трогаю.";
