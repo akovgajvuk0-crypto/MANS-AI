@@ -221,8 +221,10 @@ public class ScreenCaptureService extends Service {
             int collisionCandidates = 0;
             // Scale the matching window with elapsed time, but keep a hard cap
             // so nearby unrelated effects cannot be paired as the same shot.
-            float maxMatchDistance = Math.min(minDimension * 0.20f,
-                    Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
+            // Fast robot shots can move a long way between two captured frames.
+            // Widen the association window while retaining trajectory confirmation.
+            float maxMatchDistance = Math.min(minDimension * 0.26f,
+                    Math.max(minDimension * 0.055f, dt * minDimension * 2.15f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
             int bestColorClass = 0;
             boolean bestIsContinuation = false;
