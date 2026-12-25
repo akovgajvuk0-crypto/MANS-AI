@@ -24,7 +24,7 @@ import java.util.List;
 public class ScreenCaptureService extends Service {
     private static final String CHANNEL = "mansai_capture";
     private static final int GRID_W = 384, GRID_H = 216;
-    private static final float MIN_SPEED = 520f;
+    private static final float MIN_SPEED = 320f;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -179,6 +179,14 @@ public class ScreenCaptureService extends Service {
             float playerX = trackedPlayerX, playerY = trackedPlayerY;
             boolean[] used = new boolean[previousBlobs.size()];
             boolean foundThreat = false;
+            int movingCandidates = 0;
+            float minDimension = Math.min(width, height);
+            // The old fixed 3.5% cutoff contradicted MIN_SPEED and the 75 ms
+            // analysis interval: a valid fast projectile moved farther than
+            // the maximum permitted match distance. Scale the search window
+            // with elapsed time, but keep a hard cap to avoid arbitrary matches.
+            float maxMatchDistance = Math.min(minDimension * 0.20f,
+                    Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
             float collisionRadius = Math.min(width, height) * 0.075f;
 
@@ -192,7 +200,7 @@ public class ScreenCaptureService extends Service {
                     float areaPenalty = Math.abs(blob.area - prev.area) * 1.8f;
                     float score = dist + areaPenalty;
                     // Match compact objects with similar size; reject unrelated effects.
-                    if (dist >= 1.0f && dist < Math.min(width, height) * 0.045f
+                    if (dist >= 1.0f && dist < maxMatchDistance
                             && score < minDistance) {
                         minDistance = score; match = i;
                     }
@@ -203,21 +211,23 @@ public class ScreenCaptureService extends Service {
                 float vx = (blob.x - prev.x) / dt;
                 float vy = (blob.y - prev.y) / dt;
                 float speed = (float) Math.hypot(vx, vy);
-                if (speed < MIN_SPEED || speed > Math.min(width, height) * 5.5f) continue;
+                if (speed < MIN_SPEED || speed > minDimension * 2.8f) continue;
                 // Reject elongated UI elements, health bars and large effects.
                 // A compact projectile should have a reasonably balanced bounding box.
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
                         / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
-                if (shapeRatio > 3.0f) continue;
-                // A projectile should not jump erratically between adjacent frames.
-                if (minDistance > Math.min(width, height) * 0.035f) continue;
+                if (shapeRatio > 3.5f) continue;
+                // The distance limit was already enforced while matching. Do not
+                // apply a second, smaller fixed limit here: it made valid tracks
+                // mathematically impossible at the actual capture interval.
+                movingCandidates++;
 
                 float rx = playerX - blob.x, ry = playerY - blob.y;
                 float speed2 = vx * vx + vy * vy;
                 float dot = rx * vx + ry * vy;
                 if (dot <= 0) continue;
                 float t = dot / speed2;
-                if (t < 0.07f || t > 0.60f || t >= bestT) continue;
+                if (t < 0.025f || t > 0.85f || t >= bestT) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 if (missDistance > collisionRadius) continue;
@@ -225,9 +235,10 @@ public class ScreenCaptureService extends Service {
                 // Require a compact projectile-like shape, not a long health bar or robot.
                 if (blob.area > 32 || blob.area < 1) continue;
                 if (blob.boxW > 8 || blob.boxH > 8) continue;
-                // Reject detections too close to the player: these are often player effects.
+                // Ignore particles inside the player's own aura, but keep the
+                // exclusion tighter so nearby incoming shots are not discarded.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
-                        < Math.min(width, height) * 0.045f) continue;
+                        < Math.min(width, height) * 0.025f) continue;
                 bestT = t; bestX = blob.x; bestY = blob.y;
                 bestVx = vx; bestVy = vy; foundThreat = true;
             }
@@ -277,7 +288,8 @@ public class ScreenCaptureService extends Service {
             previousBlobs = blobs;
 
             boolean confirmed = foundThreat && sameThreatFrames >= 3;
-            String status = "Игрок найден; цветные объекты-кандидаты: " + blobs.size() + "\n";
+            String status = "Игрок найден; объектов: " + blobs.size()
+                    + ", движущихся: " + movingCandidates + "\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
                 if (speed < MIN_SPEED) {
@@ -309,7 +321,7 @@ public class ScreenCaptureService extends Service {
                 status += "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
                         + "/3; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
-                if (threatTime <= 0.42f && now - lastDodge > 700
+                if (threatTime <= 0.58f && now - lastDodge > 420
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
                     boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 190);
