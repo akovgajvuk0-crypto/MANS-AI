@@ -1,16 +1,28 @@
 # MANS-AI
 
-Android companion prototype for Brawl Stars practice.
+Экспериментальный Android-помощник для тестирования уклонений в Brawl Stars.
 
-## Current prototype
-- Android app shell with a clear status dashboard.
-- Screen-capture permission flow using Android MediaProjection.
-- Experimental frame analysis for high-contrast red/orange regions.
-- Optional accessibility service declaration for future calibrated movement experiments.
-- GitHub Actions builds a debug APK on every push.
+## Что есть в текущей версии
+- Захват экрана через системное разрешение Android (MediaProjection).
+- Поиск красных областей в центральной игровой зоне.
+- Простая оценка движения центра красных областей между кадрами.
+- Экспериментальный прогноз пересечения траектории с центральной областью игрока.
+- Опциональная команда движения через Android AccessibilityService.
+- Переключатель автомансов и экстренная остановка.
+- Сборка APK через GitHub Actions.
 
-## Important limitations
-This is an experimental prototype, not a proven gameplay bot. Color regions are not reliable projectile recognition. Do not enable automatic input during competitive matches. Detection, player localization, trajectory prediction, joystick calibration, and device testing are still required.
+## Первый запуск
+1. Установить APK.
+2. Открыть MANS-AI и нажать «Включить службу управления».
+3. В настройках Android найти MANS-AI и вручную включить службу специальных возможностей.
+4. Вернуться в MANS-AI и нажать «Начать анализ экрана», затем подтвердить системное окно.
+5. Включать автомансы только для теста в тренировочной комнате.
+6. Для прекращения работы нажать «Экстренно остановить всё».
 
-## Build
-Open the repository's Actions tab and download the `MANS-AI-debug-apk` artifact after the workflow completes.
+## Важные ограничения
+Это НЕ полноценная обученная модель и не гарантированный игровой бот. Детектор использует цветовую эвристику: красные эффекты, элементы интерфейса и другие объекты могут вызвать ложное распознавание. Точка игрока предполагается около центра экрана, а положение джойстика приблизительно задано как 17% ширины и 78% высоты. Разные разрешения, ориентация, HUD и настройки управления могут смещать координаты.
+
+Перед использованием нужно проверить координаты на конкретном телефоне и в тренировочной комнате. Не полагайтесь на автомансы в рейтинговых матчах. Служба специальных возможностей получает возможность выполнять жесты на экране, поэтому включайте её только если доверяете приложению.
+
+## Скачать APK
+Открой вкладку Actions, выбери последнюю успешную сборку и скачай артефакт `MANS-AI-debug-apk`. Внутри ZIP находится `app-debug.apk`.
