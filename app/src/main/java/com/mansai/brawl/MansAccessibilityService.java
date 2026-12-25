@@ -23,8 +23,10 @@ public class MansAccessibilityService extends AccessibilityService {
         WindowManager wm = (WindowManager) service.getSystemService(WINDOW_SERVICE);
         Display display = wm.getDefaultDisplay();
         display.getRealSize(size);
-        float startX = size.x * 0.17f, startY = size.y * 0.78f;
-        float radius = Math.min(size.x, size.y) * 0.12f;
+        // Match the on-screen joystick position shown in the user's gameplay
+        // recording: centered around 14.5% width and 76.5% height.
+        float startX = size.x * 0.145f, startY = size.y * 0.765f;
+        float radius = Math.min(size.x, size.y) * 0.10f;
         float length = (float)Math.sqrt(directionX * directionX + directionY * directionY);
         if (length < 0.1f) return false;
         float endX = startX + directionX / length * radius * 0.78f;
