@@ -309,8 +309,10 @@ public class ScreenCaptureService extends Service {
                 } else {
                     float perpX = -threatVy / speed;
                     float perpY = threatVx / speed;
-                    float sideA = routeClearance(playerX, playerY, perpX, perpY, width, height);
-                    float sideB = routeClearance(playerX, playerY, -perpX, -perpY, width, height);
+                    float sideA = routeClearance(playerX, playerY, perpX, perpY,
+                            width, height, buffer, rowStride, pixelStride);
+                    float sideB = routeClearance(playerX, playerY, -perpX, -perpY,
+                            width, height, buffer, rowStride, pixelStride);
                     float side = sideA >= sideB ? 1f : -1f;
                     dodgeX = perpX * side;
                     dodgeY = perpY * side;
@@ -348,11 +350,14 @@ public class ScreenCaptureService extends Service {
     }
 
     private float routeClearance(float x, float y, float dx, float dy,
-                                  int width, int height) {
-        // Estimate usable distance along a short escape path, keeping away from
-        // screen edges and the top/bottom HUD zones.
+                                  int width, int height, ByteBuffer buffer,
+                                  int rowStride, int pixelStride) {
+        // Score the escape path using both screen edges and visible arena walls.
+        // In this map pink blocks and blue water are not walkable; checking them
+        // prevents the old edge-only rule from steering directly into a wall.
         float limit = Math.min(width, height) * 0.22f;
         float best = limit;
+        float sideX = -dy, sideY = dx;
         for (int i = 1; i <= 8; i++) {
             float distance = limit * i / 8f;
             float px = x + dx * distance;
@@ -361,6 +366,30 @@ public class ScreenCaptureService extends Service {
                     Math.min(py - height * 0.12f, height * 0.88f - py));
             best = Math.min(best, edge);
             if (edge < Math.min(width, height) * 0.025f) break;
+
+            boolean blocked = false;
+            for (int lane = -1; lane <= 1; lane++) {
+                float sampleX = px + sideX * lane * 18f;
+                float sampleY = py + sideY * lane * 18f;
+                int ix = Math.max(0, Math.min(width - 1, Math.round(sampleX)));
+                int iy = Math.max(0, Math.min(height - 1, Math.round(sampleY)));
+                int index = iy * rowStride + ix * pixelStride;
+                if (index + 2 >= buffer.limit()) continue;
+                int r = buffer.get(index) & 255;
+                int g = buffer.get(index + 1) & 255;
+                int b = buffer.get(index + 2) & 255;
+                boolean pinkWall = r > 175 && g > 65 && b > 65
+                        && r > g * 1.28f && r > b * 1.18f;
+                boolean blueWater = b > 120 && b > r * 1.45f && b > g * 1.20f;
+                if (pinkWall || blueWater) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked) {
+                best = Math.min(best, distance * 0.40f);
+                break;
+            }
         }
         return best;
     }
@@ -466,7 +495,7 @@ public class ScreenCaptureService extends Service {
                     bestScore = score;
                     float anchorX = centerX;
                     // The character stands a short distance below the name tag.
-                    float anchorY = Math.min(height * 0.85f, bottom * sy + height * 0.14f);
+                    float anchorY = Math.min(height * 0.85f, bottom * sy + height * 0.11f);
                     best = new float[]{anchorX, anchorY};
                 }
             }
