@@ -137,8 +137,7 @@ public class ScreenCaptureService extends Service {
                     float normX = gx / (float) GRID_W;
                     if (normX < 0.10f || normX > 0.90f) continue;
                     int xBase = gx * sx;
-                    int orangeVotes = 0, whiteVotes = 0;
-                    int redVotes = 0, otherVotes = 0, greenVotes = 0;
+                    int orangeVotes = 0, whiteVotes = 0, greenVotes = 0;
                     for (int sample = 0; sample < 4; sample++) {
                         int px = xBase + ((sample & 1) == 0 ? ox1 : ox2);
                         int py = yBase + ((sample & 2) == 0 ? oy1 : oy2);
@@ -154,12 +153,8 @@ public class ScreenCaptureService extends Service {
                         boolean orange = r > 150 && g > 55
                                 && r > g * 1.12f && g > b * 1.08f && r - b > 80;
                         boolean white = min > 165 && max > 195 && saturation < 90;
-                        boolean red = r > 145 && r > g * 1.25f
-                                && r > b * 1.10f && saturation > 55;
                         if (orange) orangeVotes++;
                         else if (white) whiteVotes++;
-                        else if (red) redVotes++;
-                        else if (max > 165 && saturation > 90) otherVotes++;
 
                         if (g > 190 && g > r * 1.6f + 20f && g > b * 1.5f + 20f) {
                             greenVotes++;
@@ -170,20 +165,11 @@ public class ScreenCaptureService extends Service {
                     // Other classes remain isolated, so they cannot inflate its blob.
                     if (orangeVotes > 0) colorMask[gy][gx] = 1;
                     else if (whiteVotes > 0) colorMask[gy][gx] = 2;
-                    else if (redVotes > 0) colorMask[gy][gx] = 3;
-                    else if (otherVotes > 0) colorMask[gy][gx] = 4;
                     greenMask[gy][gx] = greenVotes > 0;
                 }
             }
 
             List<Blob> blobs = findBlobs(colorMask, sx, sy);
-            int orangeObjects = 0, whiteObjects = 0, redObjects = 0, otherObjects = 0;
-            for (Blob blob : blobs) {
-                if (blob.colorClass == 1) orangeObjects++;
-                else if (blob.colorClass == 2) whiteObjects++;
-                else if (blob.colorClass == 3) redObjects++;
-                else otherObjects++;
-            }
             float[] detectedPlayer = findPlayerAnchor(greenMask, sx, sy, width, height);
             if (detectedPlayer != null) {
                 if (!hasPlayerAnchor || now - playerAnchorLastSeen > 1500) {
@@ -207,6 +193,23 @@ public class ScreenCaptureService extends Service {
                 return;
             }
             float playerX = trackedPlayerX, playerY = trackedPlayerY;
+            float minDimension = Math.min(width, height);
+            // Ignore animated arena decorations and interface elements far from
+            // the player. Only track shots in the player's active danger zone.
+            float trackingRadius = minDimension * 0.48f;
+            float selfEffectRadius = minDimension * 0.045f;
+            List<Blob> nearbyBlobs = new ArrayList<>();
+            int orangeObjects = 0, whiteObjects = 0;
+            for (Blob blob : blobs) {
+                float distanceToPlayer = (float) Math.hypot(
+                        blob.x - playerX, blob.y - playerY);
+                if (distanceToPlayer < selfEffectRadius
+                        || distanceToPlayer > trackingRadius) continue;
+                nearbyBlobs.add(blob);
+                if (blob.colorClass == 1) orangeObjects++;
+                else if (blob.colorClass == 2) whiteObjects++;
+            }
+            blobs = nearbyBlobs;
             boolean[] used = new boolean[previousBlobs.size()];
             boolean foundThreat = false;
             int movingCandidates = 0;
@@ -354,9 +357,8 @@ public class ScreenCaptureService extends Service {
 
             boolean confirmed = foundThreat && sameThreatFrames >= 3;
             String status = "Игрок найден; оранж.: " + orangeObjects
-                    + ", белые: " + whiteObjects + ", красн.: " + redObjects
-                    + ", другие: " + otherObjects
-                    + "\nДвижущихся: " + movingCandidates + "\n";
+                    + ", белые: " + whiteObjects
+                    + "\nВ зоне риска движущихся: " + movingCandidates + "\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
                 if (speed < MIN_SPEED) {
