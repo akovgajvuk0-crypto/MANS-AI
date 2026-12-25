@@ -30,7 +30,9 @@ public class ScreenCaptureService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         createChannel();
-        Notification notification = new Notification.Builder(this, CHANNEL)
+        Notification.Builder notificationBuilder = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
+        Notification notification = notificationBuilder
                 .setContentTitle("MANS-AI анализирует экран")
                 .setContentText("Нажмите, чтобы вернуться в приложение")
                 .setSmallIcon(android.R.drawable.ic_menu_search)
@@ -47,6 +49,11 @@ public class ScreenCaptureService extends Service {
         thread = new HandlerThread("MansAiCapture");
         thread.start();
         handler = new Handler(thread.getLooper());
+        projection.registerCallback(new MediaProjection.Callback() {
+            @Override public void onStop() {
+                stopSelf();
+            }
+        }, handler);
         int width = getResources().getDisplayMetrics().widthPixels;
         int height = getResources().getDisplayMetrics().heightPixels;
         reader = ImageReader.newInstance(width, height, ImageFormat.RGBA_8888, 2);
