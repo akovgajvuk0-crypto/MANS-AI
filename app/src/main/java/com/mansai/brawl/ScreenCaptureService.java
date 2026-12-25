@@ -151,8 +151,8 @@ public class ScreenCaptureService extends Service {
                         int min = Math.min(r, Math.min(g, b));
                         int saturation = max - min;
 
-                        boolean orange = r > 150 && g > 55
-                                && r > g * 1.12f && g > b * 1.08f && r - b > 80;
+                        boolean orange = r > 145 && g > 70
+                                && r > g * 1.04f && g > b * 1.12f && r - b > 55;
                         boolean white = min > 165 && max > 195 && saturation < 90;
                         if (orange) orangeVotes++;
                         else if (white) whiteVotes++;
@@ -222,7 +222,7 @@ public class ScreenCaptureService extends Service {
                     Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
             boolean bestIsContinuation = false;
-            float collisionRadius = Math.min(width, height) * 0.060f;
+            float collisionRadius = Math.min(width, height) * 0.070f;
 
             for (Blob blob : blobs) {
                 // White particles and UI glints are common false positives.
@@ -248,7 +248,7 @@ public class ScreenCaptureService extends Service {
                 float vx = (blob.x - prev.x) / dt;
                 float vy = (blob.y - prev.y) / dt;
                 float speed = (float) Math.hypot(vx, vy);
-                if (speed < 45f || speed > minDimension * 2.4f) continue;
+                if (speed < 35f || speed > minDimension * 2.6f) continue;
                 // Reject elongated UI elements, health bars and large effects.
                 // A compact projectile should have a reasonably balanced bounding box.
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
@@ -266,13 +266,13 @@ public class ScreenCaptureService extends Service {
                 if (dot <= 0) continue;
                 towardPlayerCandidates++;
                 float t = dot / speed2;
-                if (t < 0.020f || t > 1.05f) continue;
+                if (t < 0.015f || t > 1.35f) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 if (missDistance > collisionRadius) continue;
                 // Require a compact projectile-like shape, not a long health bar or robot.
-                if (blob.area > 28 || blob.area < 1) continue;
-                if (blob.boxW > 8 || blob.boxH > 8) continue;
+                if (blob.area > 40 || blob.area < 1) continue;
+                if (blob.boxW > 9 || blob.boxH > 9) continue;
                 // Ignore particles inside the player's own aura, but keep the
                 // exclusion tighter so nearby incoming shots are not discarded.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
@@ -292,11 +292,11 @@ public class ScreenCaptureService extends Service {
                     float expectedImpact = Math.max(0f, threatTime - predictionDt);
                     float impactError = Math.abs(t - expectedImpact);
                     float allowedError = minDimension
-                            * (missedThreatFrames > 0 ? 0.050f : 0.042f);
+                            * (missedThreatFrames > 0 ? 0.060f : 0.052f);
                     continuesCurrentTrack = trajectoryError < allowedError
-                            && directionAgreement > 0.82f
-                            && speedRatio > 0.60f && speedRatio < 1.65f
-                            && impactError < (missedThreatFrames > 0 ? 0.30f : 0.22f);
+                            && directionAgreement > 0.72f
+                            && speedRatio > 0.50f && speedRatio < 2.00f
+                            && impactError < (missedThreatFrames > 0 ? 0.36f : 0.28f);
                 }
 
                 // Prefer a candidate that continues the already-confirming
@@ -335,12 +335,12 @@ public class ScreenCaptureService extends Service {
                 float expectedThreatTime = Math.max(0f, threatTime - predictionDt);
                 float impactTimeError = Math.abs(bestT - expectedThreatTime);
                 float allowedError = Math.min(width, height)
-                        * (missedThreatFrames > 0 ? 0.050f : 0.042f);
+                        * (missedThreatFrames > 0 ? 0.060f : 0.052f);
                 boolean sameTrack = sameThreatFrames > 0
                         && trajectoryError < allowedError
-                        && directionAgreement > 0.82f
-                        && speedRatio > 0.60f && speedRatio < 1.65f
-                        && impactTimeError < (missedThreatFrames > 0 ? 0.30f : 0.22f);
+                        && directionAgreement > 0.72f
+                        && speedRatio > 0.50f && speedRatio < 2.00f
+                        && impactTimeError < (missedThreatFrames > 0 ? 0.36f : 0.28f);
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
@@ -363,9 +363,9 @@ public class ScreenCaptureService extends Service {
             // A matched projectile already has a measured velocity from two capture frames.
             // If its projected path crosses the player's danger radius soon, do not
             // wait for another full matching cycle before beginning the dodge.
-            boolean earlyDodge = foundThreat && sameThreatFrames >= 3
-                    && threatTime <= 1.00f;
-            boolean confirmed = foundThreat && sameThreatFrames >= 3;
+            boolean earlyDodge = foundThreat && sameThreatFrames >= 2
+                    && threatTime <= 1.25f;
+            boolean confirmed = foundThreat && sameThreatFrames >= 2;
             String status = "Игрок найден; оранж.: " + orangeObjects
                     + ", белые: " + whiteObjects
                     + "\nДвижутся: " + movingCandidates + "; к игроку: "
@@ -403,9 +403,9 @@ public class ScreenCaptureService extends Service {
                 status += earlyDodge
                         ? "Опасная траектория подтверждена. Раннее уклонение. "
                         : "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
-                                + "/3; столкновение через "
+                                + "/2; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
-                if (threatTime <= 1.00f && !dodgeSentForThreat && now - lastDodge > 700
+                if (threatTime <= 1.25f && !dodgeSentForThreat && now - lastDodge > 500
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
                     boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 300);
@@ -418,7 +418,7 @@ public class ScreenCaptureService extends Service {
                 }
             } else if (foundThreat) {
                 status += "Возможная опасная траектория (" + sameThreatFrames
-                        + "/3). Ожидаю устойчивого подтверждения.";
+                        + "/2). Проверяю повторное совпадение траектории.";
             } else if (missedThreatFrames == 1 && sameThreatFrames >= 2) {
                 status += "Краткий пропуск кадра. Проверяю продолжение прежней траектории.";
             } else {
