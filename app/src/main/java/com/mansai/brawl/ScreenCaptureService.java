@@ -42,8 +42,10 @@ public class ScreenCaptureService extends Service {
     private static class Blob {
         final float x, y;
         final int area;
-        Blob(float x, float y, int area) {
+        final int boxW, boxH;
+        Blob(float x, float y, int area, int boxW, int boxH) {
             this.x = x; this.y = y; this.area = area;
+            this.boxW = boxW; this.boxH = boxH;
         }
     }
 
@@ -160,6 +162,11 @@ public class ScreenCaptureService extends Service {
                 float vy = (blob.y - prev.y) / dt;
                 float speed = (float) Math.hypot(vx, vy);
                 if (speed < MIN_SPEED || speed > Math.min(width, height) * 5.5f) continue;
+                // Reject elongated UI elements, health bars and large effects.
+                // A compact projectile should have a reasonably balanced bounding box.
+                float shapeRatio = Math.max(blob.boxW, blob.boxH)
+                        / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
+                if (shapeRatio > 2.25f) continue;
                 // A projectile should not jump erratically between adjacent frames.
                 if (minDistance > Math.min(width, height) * 0.035f) continue;
 
@@ -175,6 +182,7 @@ public class ScreenCaptureService extends Service {
 
                 // Require a compact projectile-like shape, not a long health bar or robot.
                 if (blob.area > 18 || blob.area < 2) continue;
+                if (blob.boxW > 6 || blob.boxH > 6) continue;
                 // Reject detections too close to the player: these are often player effects.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
                         < Math.min(width, height) * 0.045f) continue;
@@ -315,7 +323,7 @@ public class ScreenCaptureService extends Service {
                 int boxW = maxX - minX + 1, boxH = maxY - minY + 1;
                 if (area >= 2 && area <= 24 && boxW <= 7 && boxH <= 7) {
                     result.add(new Blob((sumX / (float) area) * sx,
-                            (sumY / (float) area) * sy, area));
+                            (sumY / (float) area) * sy, area, boxW, boxH));
                 }
             }
         }
