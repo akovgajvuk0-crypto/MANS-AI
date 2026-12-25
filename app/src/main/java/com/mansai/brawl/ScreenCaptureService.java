@@ -366,6 +366,13 @@ public class ScreenCaptureService extends Service {
                         && speedRatio > minSpeedRatio && speedRatio < maxSpeedRatio
                         && impactTimeError < (missedThreatFrames > 0
                                 ? maxImpactError + 0.06f : maxImpactError);
+                // A confirmed dodge belongs to one projectile track only.
+                // When a different incoming shot is selected, unlock a new dodge.
+                if (sameThreatFrames > 0 && !sameTrack) {
+                    dodgeSentForThreat = false;
+                    lockedDodgeX = lockedDodgeY = 0;
+                    dodgeLockUntil = 0;
+                }
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
