@@ -12,6 +12,7 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
@@ -92,7 +93,10 @@ public class MainActivity extends Activity {
         note.setText("\nВажно: это ранний эксперимент. Детектор ищет движущиеся красные области, а не понимает игру как человек. Джойстик предполагается внизу слева. Сначала проверь в тренировке. Возможны ложные срабатывания.");
         note.setTextColor(0xFFFFC56B); note.setTextSize(12);
         root.addView(note, new LinearLayout.LayoutParams(-1, -2));
-        setContentView(root);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
