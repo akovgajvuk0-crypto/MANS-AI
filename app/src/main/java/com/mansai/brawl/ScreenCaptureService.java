@@ -225,6 +225,9 @@ public class ScreenCaptureService extends Service {
             float collisionRadius = Math.min(width, height) * 0.060f;
 
             for (Blob blob : blobs) {
+                // White particles and UI glints are common false positives.
+                // Keep them in diagnostics, but only orange projectiles can trigger dodging.
+                if (blob.colorClass != 1) continue;
                 int match = -1;
                 float minDistance = Float.MAX_VALUE;
                 for (int i = 0; i < previousBlobs.size(); i++) {
@@ -360,9 +363,9 @@ public class ScreenCaptureService extends Service {
             // A matched projectile already has a measured velocity from two capture frames.
             // If its projected path crosses the player's danger radius soon, do not
             // wait for another full matching cycle before beginning the dodge.
-            boolean earlyDodge = foundThreat && sameThreatFrames >= 2
-                    && threatTime <= 1.05f;
-            boolean confirmed = foundThreat && sameThreatFrames >= 2;
+            boolean earlyDodge = foundThreat && sameThreatFrames >= 3
+                    && threatTime <= 1.00f;
+            boolean confirmed = foundThreat && sameThreatFrames >= 3;
             String status = "Игрок найден; оранж.: " + orangeObjects
                     + ", белые: " + whiteObjects
                     + "\nДвижутся: " + movingCandidates + "; к игроку: "
@@ -400,9 +403,9 @@ public class ScreenCaptureService extends Service {
                 status += earlyDodge
                         ? "Опасная траектория подтверждена. Раннее уклонение. "
                         : "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
-                                + "/2; столкновение через "
+                                + "/3; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
-                if (threatTime <= 1.05f && !dodgeSentForThreat && now - lastDodge > 700
+                if (threatTime <= 1.00f && !dodgeSentForThreat && now - lastDodge > 700
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
                     boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 300);
@@ -415,7 +418,7 @@ public class ScreenCaptureService extends Service {
                 }
             } else if (foundThreat) {
                 status += "Возможная опасная траектория (" + sameThreatFrames
-                        + "/2). Ожидаю второй кадр подтверждения.";
+                        + "/3). Ожидаю устойчивого подтверждения.";
             } else if (missedThreatFrames == 1 && sameThreatFrames >= 2) {
                 status += "Краткий пропуск кадра. Проверяю продолжение прежней траектории.";
             } else {
