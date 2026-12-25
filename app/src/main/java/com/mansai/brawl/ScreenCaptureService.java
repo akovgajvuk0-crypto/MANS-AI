@@ -139,10 +139,12 @@ public class ScreenCaptureService extends Service {
                     if (used[i]) continue;
                     Blob prev = previousBlobs.get(i);
                     float dist = (float) Math.hypot(blob.x - prev.x, blob.y - prev.y);
-                    // Match only plausible per-frame displacement; avoids pairing unrelated effects.
-                    if (dist < minDistance && dist >= 1.5f
-                            && dist < Math.min(width, height) * 0.055f) {
-                        minDistance = dist; match = i;
+                    float areaPenalty = Math.abs(blob.area - prev.area) * 1.8f;
+                    float score = dist + areaPenalty;
+                    // Match compact objects with similar size; reject unrelated effects.
+                    if (dist >= 1.0f && dist < Math.min(width, height) * 0.045f
+                            && score < minDistance) {
+                        minDistance = score; match = i;
                     }
                 }
                 if (match < 0) continue;
@@ -151,7 +153,9 @@ public class ScreenCaptureService extends Service {
                 float vx = (blob.x - prev.x) / dt;
                 float vy = (blob.y - prev.y) / dt;
                 float speed = (float) Math.hypot(vx, vy);
-                if (speed < MIN_SPEED) continue;
+                if (speed < MIN_SPEED || speed > Math.min(width, height) * 5.5f) continue;
+                // A projectile should not jump erratically between adjacent frames.
+                if (minDistance > Math.min(width, height) * 0.035f) continue;
 
                 float rx = playerX - blob.x, ry = playerY - blob.y;
                 float speed2 = vx * vx + vy * vy;
@@ -160,10 +164,14 @@ public class ScreenCaptureService extends Service {
                 float t = dot / speed2;
                 if (t < 0.07f || t > 0.60f || t >= bestT) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
-                if (Math.hypot(missX, missY) > collisionRadius) continue;
+                float missDistance = (float) Math.hypot(missX, missY);
+                if (missDistance > collisionRadius) continue;
 
                 // Require a compact projectile-like shape, not a long health bar or robot.
-                if (blob.area > 24) continue;
+                if (blob.area > 18 || blob.area < 2) continue;
+                // Reject detections too close to the player: these are often player effects.
+                if (Math.hypot(blob.x - playerX, blob.y - playerY)
+                        < Math.min(width, height) * 0.045f) continue;
                 bestT = t; bestX = blob.x; bestY = blob.y;
                 bestVx = vx; bestVy = vy; foundThreat = true;
             }
@@ -171,14 +179,20 @@ public class ScreenCaptureService extends Service {
             if (foundThreat) {
                 float predictedX = threatX + threatVx * dt;
                 float predictedY = threatY + threatVy * dt;
+                float trajectoryError = (float) Math.hypot(bestX - predictedX, bestY - predictedY);
+                float oldSpeed = (float) Math.hypot(threatVx, threatVy);
+                float newSpeed = (float) Math.hypot(bestVx, bestVy);
+                float directionAgreement = oldSpeed > 0 && newSpeed > 0
+                        ? (threatVx * bestVx + threatVy * bestVy) / (oldSpeed * newSpeed) : -1f;
                 boolean sameTrack = sameThreatFrames > 0
-                        && Math.hypot(bestX - predictedX, bestY - predictedY)
-                        < Math.min(width, height) * 0.045f;
+                        && trajectoryError < Math.min(width, height) * 0.035f
+                        && directionAgreement > 0.72f;
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
             } else {
                 sameThreatFrames = 0;
+                threatX = threatY = threatVx = threatVy = threatTime = 0;
             }
             previousBlobs = blobs;
 
@@ -186,6 +200,12 @@ public class ScreenCaptureService extends Service {
             String status = "Цветные объекты-кандидаты: " + blobs.size() + "\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
+                if (speed < MIN_SPEED) {
+                    sameThreatFrames = 0;
+                    getSharedPreferences("mansai", MODE_PRIVATE).edit()
+                            .putString("analysis", "Траектория потеряна. Джойстик не трогаю.").apply();
+                    return;
+                }
                 float side = ((playerX - threatX) * (-threatVy)
                         + (playerY - threatY) * threatVx) >= 0 ? -1f : 1f;
                 float dodgeX = (-threatVy / speed) * side;
