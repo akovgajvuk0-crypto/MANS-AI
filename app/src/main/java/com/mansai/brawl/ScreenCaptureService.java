@@ -34,6 +34,7 @@ public class ScreenCaptureService extends Service {
     private long lastAnalysis, lastDodge;
     private List<Blob> previousBlobs = new ArrayList<>();
     private int sameThreatFrames = 0;
+    private int missedThreatFrames = 0;
     private float threatX, threatY, threatVx, threatVy, threatTime;
     private float lockedDodgeX, lockedDodgeY;
     private long dodgeLockUntil;
@@ -85,6 +86,7 @@ public class ScreenCaptureService extends Service {
     private void resetTracking() {
         previousBlobs.clear();
         sameThreatFrames = 0;
+        missedThreatFrames = 0;
         threatX = threatY = threatVx = threatVy = threatTime = 0;
         lockedDodgeX = lockedDodgeY = 0;
         dodgeLockUntil = 0;
@@ -195,11 +197,18 @@ public class ScreenCaptureService extends Service {
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
             } else {
-                sameThreatFrames = 0;
-                threatX = threatY = threatVx = threatVy = threatTime = 0;
-                lockedDodgeX = lockedDodgeY = 0;
-                dodgeLockUntil = 0;
+                // Keep a confirmed track through one dropped frame caused by
+                // particles, animation or temporary occlusion. The next detection
+                // must still agree with the predicted position and direction.
+                missedThreatFrames++;
+                if (missedThreatFrames > 1) {
+                    sameThreatFrames = 0;
+                    threatX = threatY = threatVx = threatVy = threatTime = 0;
+                    lockedDodgeX = lockedDodgeY = 0;
+                    dodgeLockUntil = 0;
+                }
             }
+            if (foundThreat) missedThreatFrames = 0;
             previousBlobs = blobs;
 
             boolean confirmed = foundThreat && sameThreatFrames >= 3;
@@ -246,6 +255,8 @@ public class ScreenCaptureService extends Service {
             } else if (foundThreat) {
                 status += "Возможная опасная траектория (" + sameThreatFrames
                         + "/3). Ожидаю подтверждения, движения нет.";
+            } else if (missedThreatFrames == 1 && sameThreatFrames >= 3) {
+                status += "Краткий пропуск кадра. Проверяю продолжение прежней траектории.";
             } else {
                 status += "Опасный снаряд не подтверждён. Джойстик не трогаю.";
             }
