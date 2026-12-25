@@ -191,16 +191,25 @@ public class ScreenCaptureService extends Service {
             }
 
             if (foundThreat) {
-                float predictedX = threatX + threatVx * dt;
-                float predictedY = threatY + threatVy * dt;
+                // Predict across a dropped frame using the elapsed number of frames,
+                // not just one frame. This avoids losing a real projectile after a brief
+                // visual obstruction while still rejecting unrelated moving effects.
+                float predictionDt = dt * (missedThreatFrames + 1);
+                float predictedX = threatX + threatVx * predictionDt;
+                float predictedY = threatY + threatVy * predictionDt;
                 float trajectoryError = (float) Math.hypot(bestX - predictedX, bestY - predictedY);
                 float oldSpeed = (float) Math.hypot(threatVx, threatVy);
                 float newSpeed = (float) Math.hypot(bestVx, bestVy);
                 float directionAgreement = oldSpeed > 0 && newSpeed > 0
                         ? (threatVx * bestVx + threatVy * bestVy) / (oldSpeed * newSpeed) : -1f;
+                float speedRatio = oldSpeed > 0
+                        ? newSpeed / oldSpeed : 1f;
+                float allowedError = Math.min(width, height)
+                        * (missedThreatFrames > 0 ? 0.055f : 0.035f);
                 boolean sameTrack = sameThreatFrames > 0
-                        && trajectoryError < Math.min(width, height) * 0.035f
-                        && directionAgreement > 0.72f;
+                        && trajectoryError < allowedError
+                        && directionAgreement > 0.72f
+                        && speedRatio > 0.45f && speedRatio < 2.20f;
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
