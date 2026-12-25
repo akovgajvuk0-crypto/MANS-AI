@@ -25,7 +25,7 @@ public class MansAccessibilityService extends AccessibilityService {
         display.getRealSize(size);
         // Match the on-screen joystick position shown in the user's gameplay
         // recording: centered around 14.5% width and 76.5% height.
-        float startX = size.x * 0.145f, startY = size.y * 0.765f;
+        float startX = size.x * 0.145f, startY = size.y * 0.783f;
         float radius = Math.min(size.x, size.y) * 0.10f;
         float length = (float)Math.sqrt(directionX * directionX + directionY * directionY);
         if (length < 0.1f) return false;
