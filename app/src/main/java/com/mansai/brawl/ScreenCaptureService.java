@@ -56,7 +56,7 @@ public class ScreenCaptureService extends Service {
         }, handler);
         int width = getResources().getDisplayMetrics().widthPixels;
         int height = getResources().getDisplayMetrics().heightPixels;
-        reader = ImageReader.newInstance(width, height, ImageFormat.RGBA_8888, 2);
+        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
         reader.setOnImageAvailableListener(this::analyzeFrame, handler);
         display = projection.createVirtualDisplay("MANS-AI", width, height,
                 getResources().getDisplayMetrics().densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
