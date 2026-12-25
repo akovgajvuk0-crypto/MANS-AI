@@ -261,7 +261,7 @@ public class ScreenCaptureService extends Service {
                 if (dot <= 0) continue;
                 towardPlayerCandidates++;
                 float t = dot / speed2;
-                if (t < 0.015f || t > 1.00f) continue;
+                if (t < 0.015f || t > 1.40f) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 if (missDistance > collisionRadius) continue;
@@ -354,7 +354,12 @@ public class ScreenCaptureService extends Service {
             if (foundThreat) missedThreatFrames = 0;
             previousBlobs = blobs;
 
-            boolean confirmed = foundThreat && sameThreatFrames >= 2;
+            // A matched projectile already has a measured velocity from two capture frames.
+            // If its projected path crosses the player's danger radius soon, do not
+            // wait for another full matching cycle before beginning the dodge.
+            boolean earlyDodge = foundThreat && sameThreatFrames >= 1
+                    && threatTime <= 1.25f;
+            boolean confirmed = foundThreat && (sameThreatFrames >= 2 || earlyDodge);
             String status = "Игрок найден; оранж.: " + orangeObjects
                     + ", белые: " + whiteObjects
                     + "\nДвижутся: " + movingCandidates + "; к игроку: "
@@ -389,13 +394,15 @@ public class ScreenCaptureService extends Service {
                     lockedDodgeY = dodgeY;
                     dodgeLockUntil = now + 1100;
                 }
-                status += "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
-                        + "/2; столкновение через "
+                status += earlyDodge && sameThreatFrames < 2
+                        ? "Раннее уклонение: траектория пересекает зону игрока. До сближения: "
+                        : "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
+                                + "/2; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
-                if (threatTime <= 0.72f && now - lastDodge > 320
+                if (threatTime <= 1.25f && now - lastDodge > 260
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
-                    boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 270);
+                    boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 330);
                     if (sent) lastDodge = now;
                     status += sent ? "\nКоманда уклонения отправлена."
                             : "\nНет службы управления. Проверь специальные возможности.";
