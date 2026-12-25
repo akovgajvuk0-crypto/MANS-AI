@@ -122,9 +122,10 @@ public class ScreenCaptureService extends Service {
             int pixelStride = plane.getPixelStride(), rowStride = plane.getRowStride();
             int width = image.getWidth(), height = image.getHeight();
             int sx = Math.max(1, width / GRID_W), sy = Math.max(1, height / GRID_H);
-            // Keep the two projectile colors seen in the training recording
-            // in separate classes: 1=orange/yellow shots, 2=bright white shots
-            // and their trails. This prevents either from merging with the robot's glow.
+            // Projectile color classes: 1=orange, 2=white, 3=red,
+            // 4=purple, 5=blue/cyan, 6=yellow, 7=green.
+            // Color is only a first-stage candidate: movement and predicted
+            // collision with the player are required before any dodge is sent.
             byte[][] colorMask = new byte[GRID_H][GRID_W];
             boolean[][] greenMask = new boolean[GRID_H][GRID_W];
 
@@ -140,7 +141,8 @@ public class ScreenCaptureService extends Service {
                     float normX = gx / (float) GRID_W;
                     if (normX < 0.10f || normX > 0.90f) continue;
                     int xBase = gx * sx;
-                    int orangeVotes = 0, whiteVotes = 0, greenVotes = 0;
+                    int orangeVotes = 0, whiteVotes = 0, redVotes = 0;
+                    int purpleVotes = 0, blueVotes = 0, yellowVotes = 0, greenVotes = 0;
                     for (int sample = 0; sample < 4; sample++) {
                         int px = xBase + ((sample & 1) == 0 ? ox1 : ox2);
                         int py = yBase + ((sample & 2) == 0 ? oy1 : oy2);
@@ -156,18 +158,33 @@ public class ScreenCaptureService extends Service {
                         boolean orange = r > 145 && g > 70
                                 && r > g * 1.04f && g > b * 1.12f && r - b > 55;
                         boolean white = min > 165 && max > 195 && saturation < 90;
+                        boolean red = r > 155 && r > g * 1.28f && r > b * 1.18f;
+                        boolean purple = r > 115 && b > 135 && g < Math.min(r, b) * 0.88f;
+                        boolean blue = b > 145 && b > r * 1.18f && b > g * 1.08f;
+                        boolean yellow = r > 175 && g > 145 && b < 115
+                                && r < g * 1.30f && g > b * 1.35f;
+                        boolean green = g > 175 && g > r * 1.28f && g > b * 1.18f;
                         if (orange) orangeVotes++;
                         else if (white) whiteVotes++;
+                        else if (red) redVotes++;
+                        else if (purple) purpleVotes++;
+                        else if (blue) blueVotes++;
+                        else if (yellow) yellowVotes++;
+                        else if (green) greenVotes++;
 
                         if (g > 190 && g > r * 1.6f + 20f && g > b * 1.5f + 20f) {
                             greenVotes++;
                         }
                     }
 
-                    // A warm shot takes priority over adjacent glow pixels.
-                    // Other classes remain isolated, so they cannot inflate its blob.
+                    // Keep color classes separate so unlike effects cannot merge.
                     if (orangeVotes > 0) colorMask[gy][gx] = 1;
                     else if (whiteVotes > 0) colorMask[gy][gx] = 2;
+                    else if (redVotes > 0) colorMask[gy][gx] = 3;
+                    else if (purpleVotes > 0) colorMask[gy][gx] = 4;
+                    else if (blueVotes > 0) colorMask[gy][gx] = 5;
+                    else if (yellowVotes > 0) colorMask[gy][gx] = 6;
+                    else if (greenVotes > 0) colorMask[gy][gx] = 7;
                     greenMask[gy][gx] = greenVotes > 0;
                 }
             }
@@ -203,7 +220,7 @@ public class ScreenCaptureService extends Service {
             float trackingRadius = minDimension * 0.52f;
             float selfEffectRadius = minDimension * 0.035f;
             List<Blob> nearbyBlobs = new ArrayList<>();
-            int orangeObjects = 0, whiteObjects = 0;
+            int orangeObjects = 0, whiteObjects = 0, otherColorObjects = 0;
             for (Blob blob : blobs) {
                 float distanceToPlayer = (float) Math.hypot(
                         blob.x - playerX, blob.y - playerY);
@@ -212,6 +229,7 @@ public class ScreenCaptureService extends Service {
                 nearbyBlobs.add(blob);
                 if (blob.colorClass == 1) orangeObjects++;
                 else if (blob.colorClass == 2) whiteObjects++;
+                else otherColorObjects++;
             }
             blobs = nearbyBlobs;
             boolean[] used = new boolean[previousBlobs.size()];
@@ -231,9 +249,9 @@ public class ScreenCaptureService extends Service {
             float collisionRadius = Math.min(width, height) * 0.070f;
 
             for (Blob blob : blobs) {
-                // Both observed projectile colors can be tracked. White objects
-                // must pass stricter geometry and trajectory checks below.
-                if (blob.colorClass != 1 && blob.colorClass != 2) continue;
+                // Track every supported projectile color. Non-orange colors use
+                // stricter checks because flashes and arena effects can share them.
+                if (blob.colorClass < 1 || blob.colorClass > 7) continue;
                 int match = -1;
                 float minDistance = Float.MAX_VALUE;
                 for (int i = 0; i < previousBlobs.size(); i++) {
@@ -259,7 +277,7 @@ public class ScreenCaptureService extends Service {
                 // A compact projectile should have a reasonably balanced bounding box.
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
                         / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
-                float maxShapeRatio = blob.colorClass == 2 ? 3.2f : 4.5f;
+                float maxShapeRatio = blob.colorClass == 1 ? 4.5f : 3.2f;
                 if (shapeRatio > maxShapeRatio) continue;
                 used[match] = true;
                 // The distance limit was already enforced while matching. Do not
@@ -277,12 +295,12 @@ public class ScreenCaptureService extends Service {
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 float allowedMissDistance = collisionRadius
-                        * (blob.colorClass == 2 ? 0.82f : 1.0f);
+                        * (blob.colorClass == 1 ? 1.0f : 0.82f);
                 if (missDistance > allowedMissDistance) continue;
                 // White flashes are more common than white shots, so require
                 // a smaller and more compact white object.
-                int maxArea = blob.colorClass == 2 ? 26 : 40;
-                int maxBox = blob.colorClass == 2 ? 8 : 9;
+                int maxArea = blob.colorClass == 1 ? 40 : 26;
+                int maxBox = blob.colorClass == 1 ? 9 : 8;
                 if (blob.area > maxArea || blob.area < 1) continue;
                 if (blob.boxW > maxBox || blob.boxH > maxBox) continue;
                 // Ignore particles inside the player's own aura, but keep the
@@ -303,13 +321,14 @@ public class ScreenCaptureService extends Service {
                     float speedRatio = oldSpeed > 0 ? speed / oldSpeed : 0f;
                     float expectedImpact = Math.max(0f, threatTime - predictionDt);
                     float impactError = Math.abs(t - expectedImpact);
-                    float allowedError = minDimension * (blob.colorClass == 2
+                    boolean strictColorTrack = blob.colorClass != 1;
+                    float allowedError = minDimension * (strictColorTrack
                             ? (missedThreatFrames > 0 ? 0.045f : 0.038f)
                             : (missedThreatFrames > 0 ? 0.060f : 0.052f));
-                    float minDirection = blob.colorClass == 2 ? 0.86f : 0.72f;
-                    float minSpeedRatio = blob.colorClass == 2 ? 0.65f : 0.50f;
-                    float maxSpeedRatio = blob.colorClass == 2 ? 1.55f : 2.00f;
-                    float maxImpactError = blob.colorClass == 2 ? 0.18f : 0.28f;
+                    float minDirection = strictColorTrack ? 0.86f : 0.72f;
+                    float minSpeedRatio = strictColorTrack ? 0.65f : 0.50f;
+                    float maxSpeedRatio = strictColorTrack ? 1.55f : 2.00f;
+                    float maxImpactError = strictColorTrack ? 0.18f : 0.28f;
                     continuesCurrentTrack = trajectoryError < allowedError
                             && directionAgreement > minDirection
                             && speedRatio > minSpeedRatio && speedRatio < maxSpeedRatio
@@ -354,13 +373,13 @@ public class ScreenCaptureService extends Service {
                 // that happen to cross the same screen area for a frame.
                 float expectedThreatTime = Math.max(0f, threatTime - predictionDt);
                 float impactTimeError = Math.abs(bestT - expectedThreatTime);
-                boolean whiteTrack = bestColorClass == 2;
+                boolean strictColorTrack = bestColorClass != 1;
                 float allowedError = Math.min(width, height)
-                        * (whiteTrack ? 0.038f : 0.052f);
-                float minDirection = whiteTrack ? 0.86f : 0.72f;
-                float minSpeedRatio = whiteTrack ? 0.65f : 0.50f;
-                float maxSpeedRatio = whiteTrack ? 1.55f : 2.00f;
-                float maxImpactError = whiteTrack ? 0.18f : 0.28f;
+                        * (strictColorTrack ? 0.038f : 0.052f);
+                float minDirection = strictColorTrack ? 0.86f : 0.72f;
+                float minSpeedRatio = strictColorTrack ? 0.65f : 0.50f;
+                float maxSpeedRatio = strictColorTrack ? 1.55f : 2.00f;
+                float maxImpactError = strictColorTrack ? 0.18f : 0.28f;
                 boolean sameTrack = sameThreatFrames > 0
                         && bestColorClass == threatColorClass
                         && trajectoryError < allowedError
@@ -403,7 +422,7 @@ public class ScreenCaptureService extends Service {
                     && threatTime <= 1.25f;
             boolean confirmed = foundThreat && sameThreatFrames >= 2;
             String status = "Игрок найден; оранж.: " + orangeObjects
-                    + ", белые: " + whiteObjects
+                    + ", белые: " + whiteObjects + ", другие цвета: " + otherColorObjects
                     + "\nДвижутся: " + movingCandidates + "; к игроку: "
                     + towardPlayerCandidates + "; опасные: " + collisionCandidates + "\n";
             if (confirmed) {
@@ -436,7 +455,7 @@ public class ScreenCaptureService extends Service {
                     lockedDodgeY = dodgeY;
                     dodgeLockUntil = now + 1100;
                 }
-                status += (threatColorClass == 2 ? "Белый снаряд " : "Оранжевый снаряд ")
+                status += projectileColorName(threatColorClass) + " "
                         + (earlyDodge ? "подтверждён. Раннее уклонение. "
                         : "движется к игроку. Подтверждение: " + sameThreatFrames
                                 + "/2; столкновение через "
@@ -467,6 +486,19 @@ public class ScreenCaptureService extends Service {
                     .putString("analysis", "Ошибка анализа: " + e.getClass().getSimpleName()).apply();
         } finally {
             if (image != null) image.close();
+        }
+    }
+
+    private String projectileColorName(int colorClass) {
+        switch (colorClass) {
+            case 1: return "Оранжевый снаряд";
+            case 2: return "Белый снаряд";
+            case 3: return "Красный снаряд";
+            case 4: return "Фиолетовый снаряд";
+            case 5: return "Синий/голубой снаряд";
+            case 6: return "Жёлтый снаряд";
+            case 7: return "Зелёный объект";
+            default: return "Объект";
         }
     }
 
