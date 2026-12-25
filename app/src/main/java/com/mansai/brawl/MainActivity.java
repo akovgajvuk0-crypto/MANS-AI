@@ -6,66 +6,92 @@ import android.content.Intent;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.view.Gravity;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 public class MainActivity extends Activity {
     private static final int CAPTURE_REQUEST = 41;
-    private TextView status;
+    private TextView status, autoStatus;
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private MediaProjectionManager projectionManager;
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            if (status != null) {
+                status.setText(getSharedPreferences("mansai", MODE_PRIVATE).getString("analysis", "Ожидание анализа."));
+                boolean enabled = getSharedPreferences("mansai", MODE_PRIVATE).getBoolean("auto_enabled", false);
+                autoStatus.setText("Автоуклонение: " + (enabled ? "ВКЛЮЧЕНО" : "выключено"));
+            }
+            handler.postDelayed(this, 700);
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         projectionManager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(28, 48, 28, 28);
+        root.setPadding(24, 28, 24, 20);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setBackgroundColor(0xFF10131B);
 
         TextView title = new TextView(this);
-        title.setText("MANS-AI");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(32);
-        title.setGravity(Gravity.CENTER);
-        root.addView(title, new LinearLayout.LayoutParams(-1, 90));
+        title.setText("MANS-AI"); title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(32); title.setGravity(Gravity.CENTER);
+        root.addView(title, new LinearLayout.LayoutParams(-1, 68));
 
         TextView subtitle = new TextView(this);
         subtitle.setText("SAFE DODGE LAB  •  EXPERIMENTAL");
-        subtitle.setTextColor(0xFF8DA4C8);
-        subtitle.setTextSize(13);
-        subtitle.setGravity(Gravity.CENTER);
-        root.addView(subtitle, new LinearLayout.LayoutParams(-1, 42));
+        subtitle.setTextColor(0xFF8DA4C8); subtitle.setTextSize(12); subtitle.setGravity(Gravity.CENTER);
+        root.addView(subtitle, new LinearLayout.LayoutParams(-1, 36));
+
+        autoStatus = new TextView(this);
+        autoStatus.setTextColor(0xFF7CFFB2); autoStatus.setTextSize(16); autoStatus.setGravity(Gravity.CENTER);
+        root.addView(autoStatus, new LinearLayout.LayoutParams(-1, 42));
 
         status = new TextView(this);
-        status.setText("Статус: ожидание\n\nНажми «Начать анализ», затем разреши захват экрана.");
-        status.setTextColor(0xFFE7ECF5);
-        status.setTextSize(16);
-        status.setPadding(18, 24, 18, 24);
+        status.setText("Ожидание анализа."); status.setTextColor(0xFFE7ECF5);
+        status.setTextSize(15); status.setPadding(16, 18, 16, 18);
         status.setBackgroundColor(0xFF1B2230);
-        root.addView(status, new LinearLayout.LayoutParams(-1, 180));
+        root.addView(status, new LinearLayout.LayoutParams(-1, 155));
+
+        Button accessibility = new Button(this);
+        accessibility.setText("1. ВКЛЮЧИТЬ СЛУЖБУ УПРАВЛЕНИЯ");
+        root.addView(accessibility, new LinearLayout.LayoutParams(-1, 58));
+        accessibility.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
 
         Button start = new Button(this);
-        start.setText("НАЧАТЬ АНАЛИЗ ЭКРАНА");
-        root.addView(start, new LinearLayout.LayoutParams(-1, 60));
+        start.setText("2. НАЧАТЬ АНАЛИЗ ЭКРАНА");
+        root.addView(start, new LinearLayout.LayoutParams(-1, 58));
         start.setOnClickListener(v -> startActivityForResult(projectionManager.createScreenCaptureIntent(), CAPTURE_REQUEST));
 
+        Button toggle = new Button(this);
+        toggle.setText("ВКЛЮЧИТЬ / ВЫКЛЮЧИТЬ АВТОМАНС");
+        root.addView(toggle, new LinearLayout.LayoutParams(-1, 58));
+        toggle.setOnClickListener(v -> {
+            boolean next = !getSharedPreferences("mansai", MODE_PRIVATE).getBoolean("auto_enabled", false);
+            getSharedPreferences("mansai", MODE_PRIVATE).edit().putBoolean("auto_enabled", next).apply();
+            getSharedPreferences("mansai", MODE_PRIVATE).edit().putString("analysis",
+                    next ? "Автоуклонение включено. Идёт экспериментальный анализ." : "Автоуклонение выключено.").apply();
+        });
+
         Button stop = new Button(this);
-        stop.setText("ОСТАНОВИТЬ АНАЛИЗ");
-        root.addView(stop, new LinearLayout.LayoutParams(-1, 60));
+        stop.setText("ЭКСТРЕННО ОСТАНОВИТЬ ВСЁ");
+        root.addView(stop, new LinearLayout.LayoutParams(-1, 58));
         stop.setOnClickListener(v -> {
+            getSharedPreferences("mansai", MODE_PRIVATE).edit().putBoolean("auto_enabled", false).apply();
             stopService(new Intent(this, ScreenCaptureService.class));
-            status.setText("Статус: остановлено");
+            status.setText("Остановлено. Автоуклонение выключено.");
         });
 
         TextView note = new TextView(this);
-        note.setText("\nВажно: это ранний эксперимент. Красные/оранжевые участки не всегда являются атаками. Автоматическое управление персонажем пока отключено.");
-        note.setTextColor(0xFFFFC56B);
-        note.setTextSize(13);
-        root.addView(note, new LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT));
+        note.setText("\nВажно: это ранний эксперимент. Детектор ищет движущиеся красные области, а не понимает игру как человек. Джойстик предполагается внизу слева. Сначала проверь в тренировке. Возможны ложные срабатывания.");
+        note.setTextColor(0xFFFFC56B); note.setTextSize(12);
+        root.addView(note, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
     }
 
@@ -73,20 +99,12 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == CAPTURE_REQUEST && resultCode == RESULT_OK && data != null) {
             Intent service = new Intent(this, ScreenCaptureService.class);
-            service.putExtra("resultCode", resultCode);
-            service.putExtra("data", data);
+            service.putExtra("resultCode", resultCode); service.putExtra("data", data);
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(service); else startService(service);
-            status.setText("Статус: анализ запущен\nОткрой игру или тренировочную запись. Результат появится здесь после обновления приложения.");
-        } else if (requestCode == CAPTURE_REQUEST) {
-            status.setText("Захват экрана не разрешён.");
-        }
+            status.setText("Анализ запущен. Переключись в игру после начала захвата.");
+        } else if (requestCode == CAPTURE_REQUEST) status.setText("Захват экрана не разрешён.");
     }
 
-    @Override protected void onResume() {
-        super.onResume();
-        if (status != null) {
-            String result = getSharedPreferences("mansai", MODE_PRIVATE).getString("analysis", null);
-            if (result != null) status.setText("Последний анализ:\n" + result);
-        }
-    }
+    @Override protected void onResume() { super.onResume(); handler.removeCallbacks(refresh); handler.post(refresh); }
+    @Override protected void onPause() { handler.removeCallbacks(refresh); super.onPause(); }
 }
