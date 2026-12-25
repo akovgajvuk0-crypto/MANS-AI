@@ -35,6 +35,8 @@ public class ScreenCaptureService extends Service {
     private List<Blob> previousBlobs = new ArrayList<>();
     private int sameThreatFrames = 0;
     private float threatX, threatY, threatVx, threatVy, threatTime;
+    private float lockedDodgeX, lockedDodgeY;
+    private long dodgeLockUntil;
 
     private static class Blob {
         final float x, y;
@@ -84,6 +86,8 @@ public class ScreenCaptureService extends Service {
         previousBlobs.clear();
         sameThreatFrames = 0;
         threatX = threatY = threatVx = threatVy = threatTime = 0;
+        lockedDodgeX = lockedDodgeY = 0;
+        dodgeLockUntil = 0;
     }
 
     private void analyzeFrame(ImageReader source) {
@@ -193,6 +197,8 @@ public class ScreenCaptureService extends Service {
             } else {
                 sameThreatFrames = 0;
                 threatX = threatY = threatVx = threatVy = threatTime = 0;
+                lockedDodgeX = lockedDodgeY = 0;
+                dodgeLockUntil = 0;
             }
             previousBlobs = blobs;
 
@@ -208,17 +214,28 @@ public class ScreenCaptureService extends Service {
                 }
                 // Compare both perpendicular escape routes. Prefer the route that
                 // leaves more room before reaching the playfield boundary.
-                float perpX = -threatVy / speed;
-                float perpY = threatVx / speed;
-                float sideA = routeClearance(playerX, playerY, perpX, perpY, width, height);
-                float sideB = routeClearance(playerX, playerY, -perpX, -perpY, width, height);
-                float side = sideA >= sideB ? 1f : -1f;
-                float dodgeX = perpX * side;
-                float dodgeY = perpY * side;
+                float dodgeX, dodgeY;
+                // Keep the chosen escape side briefly so noisy detections do not
+                // make the joystick reverse direction from frame to frame.
+                if (now < dodgeLockUntil && Math.hypot(lockedDodgeX, lockedDodgeY) > 0.1f) {
+                    dodgeX = lockedDodgeX;
+                    dodgeY = lockedDodgeY;
+                } else {
+                    float perpX = -threatVy / speed;
+                    float perpY = threatVx / speed;
+                    float sideA = routeClearance(playerX, playerY, perpX, perpY, width, height);
+                    float sideB = routeClearance(playerX, playerY, -perpX, -perpY, width, height);
+                    float side = sideA >= sideB ? 1f : -1f;
+                    dodgeX = perpX * side;
+                    dodgeY = perpY * side;
+                    lockedDodgeX = dodgeX;
+                    lockedDodgeY = dodgeY;
+                    dodgeLockUntil = now + 1100;
+                }
                 status += "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
                         + "/3; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
-                if (now - lastDodge > 700
+                if (threatTime <= 0.42f && now - lastDodge > 700
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
                     boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 190);
