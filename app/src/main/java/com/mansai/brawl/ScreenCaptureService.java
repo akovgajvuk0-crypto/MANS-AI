@@ -23,26 +23,21 @@ import java.util.List;
 
 public class ScreenCaptureService extends Service {
     private static final String CHANNEL = "mansai_capture";
-    private static final int GRID_W = 240;
-    private static final int GRID_H = 120;
-
+    private static final int GRID_W = 240, GRID_H = 120;
+    private static final float MIN_SPEED = 650f;
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
     private HandlerThread thread;
     private Handler handler;
-    private long lastAnalysis;
-    private long lastDodge;
+    private long lastAnalysis, lastDodge;
     private List<Blob> previousBlobs = new ArrayList<>();
+    private int consecutiveThreatFrames = 0;
+    private float pendingX, pendingY, pendingTime;
 
     private static class Blob {
         final float x, y;
-        final int area;
-        Blob(float x, float y, int area) {
-            this.x = x;
-            this.y = y;
-            this.area = area;
-        }
+        Blob(float x, float y) { this.x = x; this.y = y; }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -50,22 +45,15 @@ public class ScreenCaptureService extends Service {
         Notification.Builder nb = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         startForeground(7, nb.setContentTitle("MANS-AI анализирует экран")
-                .setContentText("Поиск движущихся объектов")
+                .setContentText("Ожидание подтверждённой угрозы")
                 .setSmallIcon(android.R.drawable.ic_menu_search).setOngoing(true).build());
+        if (intent == null || !intent.hasExtra("data")) { stopSelf(); return START_NOT_STICKY; }
 
-        if (intent == null || !intent.hasExtra("data")) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
         int resultCode = intent.getIntExtra("resultCode", 0);
         Intent data = intent.getParcelableExtra("data");
-        MediaProjectionManager manager =
-                (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        MediaProjectionManager manager = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         projection = manager.getMediaProjection(resultCode, data);
-        if (projection == null) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
+        if (projection == null) { stopSelf(); return START_NOT_STICKY; }
 
         thread = new HandlerThread("MansAiCapture");
         thread.start();
@@ -80,11 +68,9 @@ public class ScreenCaptureService extends Service {
         reader.setOnImageAvailableListener(this::analyzeFrame, handler);
         display = projection.createVirtualDisplay("MANS-AI", width, height,
                 getResources().getDisplayMetrics().densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.getSurface(), null, handler);
-
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
         getSharedPreferences("mansai", MODE_PRIVATE).edit()
-                .putString("analysis", "Захват активен. Поиск движущихся объектов...")
+                .putString("analysis", "Захват активен. Ожидание подтверждённой угрозы...")
                 .apply();
         return START_NOT_STICKY;
     }
@@ -95,108 +81,102 @@ public class ScreenCaptureService extends Service {
             image = source.acquireLatestImage();
             if (image == null) return;
             long now = System.currentTimeMillis();
-            if (now - lastAnalysis < 100) return;
+            if (now - lastAnalysis < 90) return;
+            float dt = lastAnalysis == 0 ? 0.1f : Math.max(0.06f, Math.min(0.25f, (now - lastAnalysis) / 1000f));
             lastAnalysis = now;
 
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buffer = plane.getBuffer();
-            int pixelStride = plane.getPixelStride();
-            int rowStride = plane.getRowStride();
-            int width = image.getWidth();
-            int height = image.getHeight();
-            int sx = Math.max(1, width / GRID_W);
-            int sy = Math.max(1, height / GRID_H);
-
+            int pixelStride = plane.getPixelStride(), rowStride = plane.getRowStride();
+            int width = image.getWidth(), height = image.getHeight();
+            int sx = Math.max(1, width / GRID_W), sy = Math.max(1, height / GRID_H);
             boolean[][] mask = new boolean[GRID_H][GRID_W];
+
             for (int gy = 5; gy < GRID_H - 18; gy++) {
                 int y = gy * sy;
                 for (int gx = 4; gx < GRID_W - 4; gx++) {
-                    int x = gx * sx;
-                    int index = y * rowStride + x * pixelStride;
+                    int index = y * rowStride + gx * sx * pixelStride;
                     if (index + 2 >= buffer.limit()) continue;
-                    int r = buffer.get(index) & 255;
-                    int g = buffer.get(index + 1) & 255;
-                    int b = buffer.get(index + 2) & 255;
-                    // Red/orange pixels only; large stationary regions are filtered below.
-                    mask[gy][gx] = r > 185 && r > g * 1.45f
-                            && r > b * 1.30f && g < 145;
+                    int r = buffer.get(index) & 255, g = buffer.get(index + 1) & 255,
+                            b = buffer.get(index + 2) & 255;
+                    mask[gy][gx] = r > 205 && r > g * 1.65f && r > b * 1.45f && g < 125;
                 }
             }
 
             List<Blob> blobs = findBlobs(mask, sx, sy);
-            boolean threat = false;
-            float bestTime = Float.MAX_VALUE;
-            float dodgeX = 0f, dodgeY = 0f;
-            float playerX = width * 0.5f;
-            float playerY = height * 0.50f;
-            float dangerRadius = Math.min(width, height) * 0.12f;
-            float dt = Math.max(0.10f, (now - lastAnalysis + 100) / 1000f);
+            boolean[] used = new boolean[previousBlobs.size()];
+            boolean threatCandidate = false;
+            float bestTime = Float.MAX_VALUE, dodgeX = 0, dodgeY = 0;
+            float playerX = width * 0.5f, playerY = height * 0.50f;
+            float dangerRadius = Math.min(width, height) * 0.085f;
 
-            boolean[] usedPrevious = new boolean[previousBlobs.size()];
             for (Blob blob : blobs) {
-                int bestIndex = -1;
-                float bestDistance = Float.MAX_VALUE;
+                int match = -1;
+                float minDist = Float.MAX_VALUE;
                 for (int i = 0; i < previousBlobs.size(); i++) {
-                    if (usedPrevious[i]) continue;
+                    if (used[i]) continue;
                     Blob old = previousBlobs.get(i);
-                    float dx = blob.x - old.x;
-                    float dy = blob.y - old.y;
-                    float distance = (float) Math.sqrt(dx * dx + dy * dy);
-                    if (distance < bestDistance && distance < Math.min(width, height) * 0.10f) {
-                        bestDistance = distance;
-                        bestIndex = i;
+                    float dx = blob.x - old.x, dy = blob.y - old.y;
+                    float dist = (float) Math.hypot(dx, dy);
+                    if (dist < minDist && dist < Math.min(width, height) * 0.035f) {
+                        minDist = dist; match = i;
                     }
                 }
-                if (bestIndex < 0) continue;
-                usedPrevious[bestIndex] = true;
+                if (match < 0) continue;
+                used[match] = true;
+                Blob old = previousBlobs.get(match);
+                float vx = (blob.x - old.x) / dt, vy = (blob.y - old.y) / dt;
+                float speed = (float) Math.hypot(vx, vy);
+                if (speed < MIN_SPEED) continue;
 
-                Blob old = previousBlobs.get(bestIndex);
-                float vx = (blob.x - old.x) / dt;
-                float vy = (blob.y - old.y) / dt;
+                float rx = playerX - blob.x, ry = playerY - blob.y;
                 float speed2 = vx * vx + vy * vy;
-                if (speed2 < 40000f) continue; // Ignore slow animation and stationary robots.
-
-                float rx = playerX - blob.x;
-                float ry = playerY - blob.y;
                 float toward = rx * vx + ry * vy;
-                if (toward <= 0f) continue; // Object must be moving toward the player.
-
+                if (toward <= 0) continue;
                 float t = toward / speed2;
-                if (t < 0.06f || t > 0.75f || t >= bestTime) continue;
-
-                float missX = rx - vx * t;
-                float missY = ry - vy * t;
-                float miss = (float) Math.sqrt(missX * missX + missY * missY);
-                if (miss > dangerRadius) continue;
+                if (t < 0.08f || t > 0.55f || t >= bestTime) continue;
+                float missX = rx - vx * t, missY = ry - vy * t;
+                if (Math.hypot(missX, missY) > dangerRadius) continue;
 
                 bestTime = t;
-                threat = true;
-                // Move perpendicular to the incoming trajectory.
-                float inv = 1f / (float) Math.sqrt(speed2);
-                float side = (missX * (-vy) + missY * vx) >= 0f ? -1f : 1f;
+                threatCandidate = true;
+                float inv = 1f / speed;
+                float side = (missX * (-vy) + missY * vx) >= 0 ? -1f : 1f;
                 dodgeX = (-vy * inv) * side;
                 dodgeY = (vx * inv) * side;
             }
 
             previousBlobs = blobs;
-            String status = "Движущиеся объекты: " + blobs.size() + "\n";
-            if (threat) {
-                status += "Опасная траектория обнаружена. До игрока: "
-                        + String.format(java.util.Locale.US, "%.2f", bestTime) + " с.";
-                if (now - lastDodge > 500
-                        && getSharedPreferences("mansai", MODE_PRIVATE)
-                        .getBoolean("auto_enabled", false)) {
-                    lastDodge = now;
-                    boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 300);
-                    status += sent ? "\nКоманда уклонения отправлена."
-                            : "\nНет службы управления: включи её в настройках Android.";
-                }
+            if (threatCandidate) {
+                consecutiveThreatFrames++;
+                pendingX = dodgeX;
+                pendingY = dodgeY;
+                pendingTime = bestTime;
             } else {
-                status += "Опасная движущаяся цель не обнаружена.";
+                consecutiveThreatFrames = 0;
             }
-            getSharedPreferences("mansai", MODE_PRIVATE).edit()
-                    .putString("analysis", status).apply();
+
+            boolean confirmed = consecutiveThreatFrames >= 3;
+            String status = "Мелкие красные объекты: " + blobs.size() + "\n";
+            if (confirmed) {
+                status += "Угроза подтверждена (" + consecutiveThreatFrames + " кадра), до игрока: "
+                        + String.format(java.util.Locale.US, "%.2f", pendingTime) + " с.";
+                if (now - lastDodge > 650
+                        && getSharedPreferences("mansai", MODE_PRIVATE).getBoolean("auto_enabled", false)) {
+                    boolean sent = MansAccessibilityService.moveJoystick(pendingX, pendingY, 220);
+                    if (sent) lastDodge = now;
+                    status += sent ? "\nКороткая команда уклонения отправлена."
+                            : "\nНет службы управления. Включи MANS-AI в специальных возможностях.";
+                }
+            } else if (threatCandidate) {
+                status += "Кандидат угрозы. Жду подтверждения (" + consecutiveThreatFrames + "/3). Джойстик не трогаю.";
+            } else {
+                status += "Угроза не подтверждена. Джойстик не трогаю.";
+            }
+
+            getSharedPreferences("mansai", MODE_PRIVATE).edit().putString("analysis", status).apply();
         } catch (Exception e) {
+            consecutiveThreatFrames = 0;
             getSharedPreferences("mansai", MODE_PRIVATE).edit()
                     .putString("analysis", "Ошибка анализа: " + e.getClass().getSimpleName()).apply();
         } finally {
@@ -207,43 +187,31 @@ public class ScreenCaptureService extends Service {
     private List<Blob> findBlobs(boolean[][] mask, int sx, int sy) {
         List<Blob> result = new ArrayList<>();
         boolean[][] seen = new boolean[GRID_H][GRID_W];
-        int[] qx = new int[GRID_W * GRID_H];
-        int[] qy = new int[GRID_W * GRID_H];
-
+        int[] qx = new int[GRID_W * GRID_H], qy = new int[GRID_W * GRID_H];
         for (int y = 5; y < GRID_H - 18; y++) {
             for (int x = 4; x < GRID_W - 4; x++) {
                 if (!mask[y][x] || seen[y][x]) continue;
                 int head = 0, tail = 0;
-                qx[tail] = x;
-                qy[tail++] = y;
-                seen[y][x] = true;
+                qx[tail] = x; qy[tail++] = y; seen[y][x] = true;
                 long sumX = 0, sumY = 0;
-                int area = 0;
-
+                int area = 0, minX = x, maxX = x, minY = y, maxY = y;
                 while (head < tail) {
-                    int cx = qx[head];
-                    int cy = qy[head++];
-                    sumX += cx;
-                    sumY += cy;
-                    area++;
-                    for (int oy = -1; oy <= 1; oy++) {
-                        for (int ox = -1; ox <= 1; ox++) {
-                            if (ox == 0 && oy == 0) continue;
-                            int nx = cx + ox, ny = cy + oy;
-                            if (nx < 4 || nx >= GRID_W - 4 || ny < 5
-                                    || ny >= GRID_H - 18 || seen[ny][nx] || !mask[ny][nx]) continue;
-                            seen[ny][nx] = true;
-                            qx[tail] = nx;
-                            qy[tail++] = ny;
-                        }
+                    int cx = qx[head], cy = qy[head++];
+                    sumX += cx; sumY += cy; area++;
+                    minX = Math.min(minX, cx); maxX = Math.max(maxX, cx);
+                    minY = Math.min(minY, cy); maxY = Math.max(maxY, cy);
+                    for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++) {
+                        if (ox == 0 && oy == 0) continue;
+                        int nx = cx + ox, ny = cy + oy;
+                        if (nx < 4 || nx >= GRID_W - 4 || ny < 5 || ny >= GRID_H - 18
+                                || seen[ny][nx] || !mask[ny][nx]) continue;
+                        seen[ny][nx] = true; qx[tail] = nx; qy[tail++] = ny;
                     }
                 }
-
-                // Tiny isolated noise and large robot/body clusters are not projectiles.
-                if (area >= 2 && area <= 32) {
-                    float px = (sumX / (float) area) * sx;
-                    float py = (sumY / (float) area) * sy;
-                    result.add(new Blob(px, py, area));
+                int boxW = maxX - minX + 1, boxH = maxY - minY + 1;
+                // Keep compact projectile-like blobs only; reject wide health bars and robot bodies.
+                if (area >= 3 && area <= 14 && boxW <= 5 && boxH <= 5) {
+                    result.add(new Blob((sumX / (float) area) * sx, (sumY / (float) area) * sy));
                 }
             }
         }
@@ -259,14 +227,12 @@ public class ScreenCaptureService extends Service {
     }
 
     @Override public void onDestroy() {
-        getSharedPreferences("mansai", MODE_PRIVATE).edit()
-                .putBoolean("auto_enabled", false).apply();
+        getSharedPreferences("mansai", MODE_PRIVATE).edit().putBoolean("auto_enabled", false).apply();
         if (display != null) display.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
         if (thread != null) thread.quitSafely();
         super.onDestroy();
     }
-
     @Override public IBinder onBind(Intent intent) { return null; }
 }
