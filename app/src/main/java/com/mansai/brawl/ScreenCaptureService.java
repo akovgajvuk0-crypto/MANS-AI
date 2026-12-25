@@ -188,6 +188,7 @@ public class ScreenCaptureService extends Service {
             float maxMatchDistance = Math.min(minDimension * 0.20f,
                     Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
+            boolean bestIsContinuation = false;
             float collisionRadius = Math.min(width, height) * 0.075f;
 
             for (Blob blob : blobs) {
@@ -227,7 +228,7 @@ public class ScreenCaptureService extends Service {
                 float dot = rx * vx + ry * vy;
                 if (dot <= 0) continue;
                 float t = dot / speed2;
-                if (t < 0.025f || t > 0.85f || t >= bestT) continue;
+                if (t < 0.025f || t > 0.85f) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 if (missDistance > collisionRadius) continue;
@@ -239,8 +240,41 @@ public class ScreenCaptureService extends Service {
                 // exclusion tighter so nearby incoming shots are not discarded.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
                         < Math.min(width, height) * 0.025f) continue;
-                bestT = t; bestX = blob.x; bestY = blob.y;
-                bestVx = vx; bestVy = vy; foundThreat = true;
+                boolean continuesCurrentTrack = false;
+                if (sameThreatFrames > 0) {
+                    float predictionDt = dt * (missedThreatFrames + 1);
+                    float predictedX = threatX + threatVx * predictionDt;
+                    float predictedY = threatY + threatVy * predictionDt;
+                    float trajectoryError = (float) Math.hypot(
+                            blob.x - predictedX, blob.y - predictedY);
+                    float oldSpeed = (float) Math.hypot(threatVx, threatVy);
+                    float directionAgreement = oldSpeed > 0
+                            ? (threatVx * vx + threatVy * vy) / (oldSpeed * speed) : -1f;
+                    float speedRatio = oldSpeed > 0 ? speed / oldSpeed : 0f;
+                    float expectedImpact = Math.max(0f, threatTime - predictionDt);
+                    float impactError = Math.abs(t - expectedImpact);
+                    float allowedError = minDimension
+                            * (missedThreatFrames > 0 ? 0.055f : 0.035f);
+                    continuesCurrentTrack = trajectoryError < allowedError
+                            && directionAgreement > 0.72f
+                            && speedRatio > 0.45f && speedRatio < 2.20f
+                            && impactError < (missedThreatFrames > 0 ? 0.28f : 0.20f);
+                }
+
+                // Prefer a candidate that continues the already-confirming
+                // projectile track over unrelated moving particles or effects.
+                if (continuesCurrentTrack) {
+                    if (!bestIsContinuation || t < bestT) {
+                        bestT = t; bestX = blob.x; bestY = blob.y;
+                        bestVx = vx; bestVy = vy;
+                        bestIsContinuation = true;
+                        foundThreat = true;
+                    }
+                } else if (!bestIsContinuation && t < bestT) {
+                    bestT = t; bestX = blob.x; bestY = blob.y;
+                    bestVx = vx; bestVy = vy;
+                    foundThreat = true;
+                }
             }
 
             if (foundThreat) {
