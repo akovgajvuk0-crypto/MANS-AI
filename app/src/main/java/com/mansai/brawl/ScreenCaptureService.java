@@ -360,7 +360,7 @@ public class ScreenCaptureService extends Service {
                 if (threatTime <= 0.58f && now - lastDodge > 420
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
-                    boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 190);
+                    boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 270);
                     if (sent) lastDodge = now;
                     status += sent ? "\nКоманда уклонения отправлена."
                             : "\nНет службы управления. Проверь специальные возможности.";
