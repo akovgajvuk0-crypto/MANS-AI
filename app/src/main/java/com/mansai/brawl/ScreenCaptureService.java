@@ -212,11 +212,8 @@ public class ScreenCaptureService extends Service {
             boolean[] used = new boolean[previousBlobs.size()];
             boolean foundThreat = false;
             int movingCandidates = 0;
-            float minDimension = Math.min(width, height);
-            // The old fixed 3.5% cutoff contradicted MIN_SPEED and the 75 ms
-            // analysis interval: a valid fast projectile moved farther than
-            // the maximum permitted match distance. Scale the search window
-            // with elapsed time, but keep a hard cap to avoid arbitrary matches.
+            // Scale the matching window with elapsed time, but keep a hard cap
+            // so nearby unrelated effects cannot be paired as the same shot.
             float maxMatchDistance = Math.min(minDimension * 0.20f,
                     Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
