@@ -23,7 +23,7 @@ import java.util.List;
 
 public class ScreenCaptureService extends Service {
     private static final String CHANNEL = "mansai_capture";
-    private static final int GRID_W = 256, GRID_H = 144;
+    private static final int GRID_W = 384, GRID_H = 216;
     private static final float MIN_SPEED = 520f;
 
     private MediaProjection projection;
@@ -32,6 +32,9 @@ public class ScreenCaptureService extends Service {
     private HandlerThread thread;
     private Handler handler;
     private long lastAnalysis, lastDodge;
+    private float trackedPlayerX, trackedPlayerY;
+    private long playerAnchorLastSeen;
+    private boolean hasPlayerAnchor;
     private List<Blob> previousBlobs = new ArrayList<>();
     private int sameThreatFrames = 0;
     private int missedThreatFrames = 0;
@@ -92,6 +95,9 @@ public class ScreenCaptureService extends Service {
         threatX = threatY = threatVx = threatVy = threatTime = 0;
         lockedDodgeX = lockedDodgeY = 0;
         dodgeLockUntil = 0;
+        trackedPlayerX = trackedPlayerY = 0;
+        playerAnchorLastSeen = 0;
+        hasPlayerAnchor = false;
     }
 
     private void analyzeFrame(ImageReader source) {
@@ -111,33 +117,69 @@ public class ScreenCaptureService extends Service {
             int width = image.getWidth(), height = image.getHeight();
             int sx = Math.max(1, width / GRID_W), sy = Math.max(1, height / GRID_H);
             boolean[][] mask = new boolean[GRID_H][GRID_W];
+            boolean[][] greenMask = new boolean[GRID_H][GRID_W];
 
-            // Projectiles in Brawl Stars are not all red. Detect compact saturated-color
-            // objects in the playfield, then reject stationary objects by temporal tracking.
+            // Read four points inside each grid cell instead of one. Small orange/yellow
+            // shots can otherwise fall between samples and disappear during downscaling.
+            // The separate bright-green mask locates the player's green name tag.
+            int ox1 = Math.max(0, sx / 4), ox2 = Math.min(sx - 1, (sx * 3) / 4);
+            int oy1 = Math.max(0, sy / 4), oy2 = Math.min(sy - 1, (sy * 3) / 4);
             for (int gy = 8; gy < GRID_H - 18; gy++) {
                 float normY = gy / (float) GRID_H;
                 if (normY < 0.12f || normY > 0.88f) continue;
-                int y = gy * sy;
+                int yBase = gy * sy;
                 for (int gx = 4; gx < GRID_W - 4; gx++) {
                     float normX = gx / (float) GRID_W;
                     if (normX < 0.10f || normX > 0.90f) continue;
-                    int index = y * rowStride + gx * sx * pixelStride;
-                    if (index + 2 >= buffer.limit()) continue;
-                    int r = buffer.get(index) & 255;
-                    int g = buffer.get(index + 1) & 255;
-                    int b = buffer.get(index + 2) & 255;
-                    int max = Math.max(r, Math.max(g, b));
-                    int min = Math.min(r, Math.min(g, b));
-                    int saturation = max - min;
-                    mask[gy][gx] = max > 135 && saturation > 72;
+                    int xBase = gx * sx;
+                    int projectileVotes = 0, greenVotes = 0;
+                    for (int sample = 0; sample < 4; sample++) {
+                        int px = xBase + ((sample & 1) == 0 ? ox1 : ox2);
+                        int py = yBase + ((sample & 2) == 0 ? oy1 : oy2);
+                        int index = py * rowStride + px * pixelStride;
+                        if (index + 2 >= buffer.limit()) continue;
+                        int r = buffer.get(index) & 255;
+                        int g = buffer.get(index + 1) & 255;
+                        int b = buffer.get(index + 2) & 255;
+                        int max = Math.max(r, Math.max(g, b));
+                        int min = Math.min(r, Math.min(g, b));
+                        if (max > 135 && max - min > 72) projectileVotes++;
+                        if (g > 190 && g > r * 1.6f + 20f && g > b * 1.5f + 20f) {
+                            greenVotes++;
+                        }
+                    }
+                    mask[gy][gx] = projectileVotes >= 1;
+                    greenMask[gy][gx] = greenVotes >= 1;
                 }
             }
 
             List<Blob> blobs = findBlobs(mask, sx, sy);
+            float[] detectedPlayer = findPlayerAnchor(greenMask, sx, sy, width, height);
+            if (detectedPlayer != null) {
+                if (!hasPlayerAnchor || now - playerAnchorLastSeen > 1500) {
+                    trackedPlayerX = detectedPlayer[0];
+                    trackedPlayerY = detectedPlayer[1];
+                } else {
+                    trackedPlayerX = trackedPlayerX * 0.65f + detectedPlayer[0] * 0.35f;
+                    trackedPlayerY = trackedPlayerY * 0.65f + detectedPlayer[1] * 0.35f;
+                }
+                hasPlayerAnchor = true;
+                playerAnchorLastSeen = now;
+            }
+            boolean playerLocated = hasPlayerAnchor && now - playerAnchorLastSeen <= 1500;
+            if (!playerLocated) {
+                sameThreatFrames = 0;
+                missedThreatFrames = 0;
+                previousBlobs = blobs;
+                getSharedPreferences("mansai", MODE_PRIVATE).edit()
+                        .putString("analysis", "Не вижу зелёный ник игрока. Джойстик не трогаю.")
+                        .apply();
+                return;
+            }
+            float playerX = trackedPlayerX, playerY = trackedPlayerY;
             boolean[] used = new boolean[previousBlobs.size()];
             boolean foundThreat = false;
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
-            float playerX = width * 0.50f, playerY = height * 0.505f;
             float collisionRadius = Math.min(width, height) * 0.075f;
 
             for (Blob blob : blobs) {
@@ -166,7 +208,7 @@ public class ScreenCaptureService extends Service {
                 // A compact projectile should have a reasonably balanced bounding box.
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
                         / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
-                if (shapeRatio > 2.25f) continue;
+                if (shapeRatio > 3.0f) continue;
                 // A projectile should not jump erratically between adjacent frames.
                 if (minDistance > Math.min(width, height) * 0.035f) continue;
 
@@ -181,8 +223,8 @@ public class ScreenCaptureService extends Service {
                 if (missDistance > collisionRadius) continue;
 
                 // Require a compact projectile-like shape, not a long health bar or robot.
-                if (blob.area > 18 || blob.area < 2) continue;
-                if (blob.boxW > 6 || blob.boxH > 6) continue;
+                if (blob.area > 32 || blob.area < 1) continue;
+                if (blob.boxW > 8 || blob.boxH > 8) continue;
                 // Reject detections too close to the player: these are often player effects.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
                         < Math.min(width, height) * 0.045f) continue;
@@ -235,7 +277,7 @@ public class ScreenCaptureService extends Service {
             previousBlobs = blobs;
 
             boolean confirmed = foundThreat && sameThreatFrames >= 3;
-            String status = "Цветные объекты-кандидаты: " + blobs.size() + "\n";
+            String status = "Игрок найден; цветные объекты-кандидаты: " + blobs.size() + "\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
                 if (speed < MIN_SPEED) {
@@ -336,13 +378,89 @@ public class ScreenCaptureService extends Service {
                     }
                 }
                 int boxW = maxX - minX + 1, boxH = maxY - minY + 1;
-                if (area >= 2 && area <= 24 && boxW <= 7 && boxH <= 7) {
+                if (area >= 1 && area <= 32 && boxW <= 8 && boxH <= 8) {
                     result.add(new Blob((sumX / (float) area) * sx,
                             (sumY / (float) area) * sy, area, boxW, boxH));
                 }
             }
         }
         return result;
+    }
+
+    private float[] findPlayerAnchor(boolean[][] greenMask, int sx, int sy,
+                                      int width, int height) {
+        // The player's own name is rendered in bright green. Unlike the health bar,
+        // the name stays green even when the player's health becomes low.
+        int startY = (int) (GRID_H * 0.20f);
+        int endY = (int) (GRID_H * 0.78f);
+        int startX = (int) (GRID_W * 0.08f);
+        int endX = (int) (GRID_W * 0.92f);
+        int[] rowMin = new int[GRID_H];
+        int[] rowMax = new int[GRID_H];
+        int[] rowCount = new int[GRID_H];
+
+        for (int y = startY; y < endY; y++) {
+            int minX = GRID_W, maxX = -1, count = 0;
+            for (int x = startX; x < endX; x++) {
+                if (!greenMask[y][x]) continue;
+                count++;
+                minX = Math.min(minX, x);
+                maxX = Math.max(maxX, x);
+            }
+            int rowWidth = maxX >= minX ? maxX - minX + 1 : 0;
+            // Ignore huge green scenery and isolated interface marks.
+            if (count >= 4 && rowWidth >= 9 && rowWidth <= 80) {
+                rowMin[y] = minX;
+                rowMax[y] = maxX;
+                rowCount[y] = count;
+            }
+        }
+
+        int bestScore = 0;
+        float[] best = null;
+        int y = startY;
+        while (y < endY) {
+            while (y < endY && rowCount[y] == 0) y++;
+            if (y >= endY) break;
+
+            int top = y, bottom = y;
+            int minX = rowMin[y], maxX = rowMax[y];
+            int votes = rowCount[y];
+            int scan = y + 1, gap = 0;
+            while (scan < endY && gap <= 2) {
+                if (rowCount[scan] > 0) {
+                    minX = Math.min(minX, rowMin[scan]);
+                    maxX = Math.max(maxX, rowMax[scan]);
+                    votes += rowCount[scan];
+                    bottom = scan;
+                    gap = 0;
+                } else {
+                    gap++;
+                }
+                scan++;
+            }
+
+            int boxW = maxX - minX + 1;
+            int boxH = bottom - top + 1;
+            float ratio = boxW / (float) Math.max(1, boxH);
+            float centerX = (minX + maxX) * 0.5f * sx;
+            float centerY = (top + bottom) * 0.5f * sy;
+            if (boxW >= 9 && boxW <= 80 && boxH >= 3 && boxH <= 12
+                    && ratio >= 1.8f
+                    && centerX > width * 0.15f && centerX < width * 0.85f
+                    && centerY > height * 0.20f && centerY < height * 0.75f) {
+                int score = votes * boxW;
+                if (score > bestScore) {
+                    bestScore = score;
+                    float anchorX = centerX;
+                    // The character stands a short distance below the name tag.
+                    float anchorY = Math.min(height * 0.85f, bottom * sy + height * 0.14f);
+                    best = new float[]{anchorX, anchorY};
+                }
+            }
+            y = scan;
+        }
+        return best;
     }
 
     private void createChannel() {
