@@ -206,10 +206,15 @@ public class ScreenCaptureService extends Service {
                             .putString("analysis", "Траектория потеряна. Джойстик не трогаю.").apply();
                     return;
                 }
-                float side = ((playerX - threatX) * (-threatVy)
-                        + (playerY - threatY) * threatVx) >= 0 ? -1f : 1f;
-                float dodgeX = (-threatVy / speed) * side;
-                float dodgeY = (threatVx / speed) * side;
+                // Compare both perpendicular escape routes. Prefer the route that
+                // leaves more room before reaching the playfield boundary.
+                float perpX = -threatVy / speed;
+                float perpY = threatVx / speed;
+                float sideA = routeClearance(playerX, playerY, perpX, perpY, width, height);
+                float sideB = routeClearance(playerX, playerY, -perpX, -perpY, width, height);
+                float side = sideA >= sideB ? 1f : -1f;
+                float dodgeX = perpX * side;
+                float dodgeY = perpY * side;
                 status += "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
                         + "/3; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
@@ -235,6 +240,24 @@ public class ScreenCaptureService extends Service {
         } finally {
             if (image != null) image.close();
         }
+    }
+
+    private float routeClearance(float x, float y, float dx, float dy,
+                                  int width, int height) {
+        // Estimate usable distance along a short escape path, keeping away from
+        // screen edges and the top/bottom HUD zones.
+        float limit = Math.min(width, height) * 0.22f;
+        float best = limit;
+        for (int i = 1; i <= 8; i++) {
+            float distance = limit * i / 8f;
+            float px = x + dx * distance;
+            float py = y + dy * distance;
+            float edge = Math.min(Math.min(px, width - px),
+                    Math.min(py - height * 0.12f, height * 0.88f - py));
+            best = Math.min(best, edge);
+            if (edge < Math.min(width, height) * 0.025f) break;
+        }
+        return best;
     }
 
     private List<Blob> findBlobs(boolean[][] mask, int sx, int sy) {
