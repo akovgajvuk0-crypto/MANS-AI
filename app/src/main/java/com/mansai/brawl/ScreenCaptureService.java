@@ -42,6 +42,7 @@ public class ScreenCaptureService extends Service {
     private float lockedDodgeX, lockedDodgeY;
     private long dodgeLockUntil;
     private boolean dodgeSentForThreat;
+    private int threatColorClass;
 
     private static class Blob {
         final float x, y;
@@ -99,6 +100,7 @@ public class ScreenCaptureService extends Service {
         lockedDodgeX = lockedDodgeY = 0;
         dodgeLockUntil = 0;
         dodgeSentForThreat = false;
+        threatColorClass = 0;
         trackedPlayerX = trackedPlayerY = 0;
         playerAnchorLastSeen = 0;
         hasPlayerAnchor = false;
@@ -187,6 +189,7 @@ public class ScreenCaptureService extends Service {
             if (!playerLocated) {
                 sameThreatFrames = 0;
                 missedThreatFrames = 0;
+                threatColorClass = 0;
                 previousBlobs = blobs;
                 getSharedPreferences("mansai", MODE_PRIVATE).edit()
                         .putString("analysis", "Не вижу зелёный ник игрока. Джойстик не трогаю.")
@@ -221,13 +224,14 @@ public class ScreenCaptureService extends Service {
             float maxMatchDistance = Math.min(minDimension * 0.20f,
                     Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
+            int bestColorClass = 0;
             boolean bestIsContinuation = false;
             float collisionRadius = Math.min(width, height) * 0.070f;
 
             for (Blob blob : blobs) {
-                // White particles and UI glints are common false positives.
-                // Keep them in diagnostics, but only orange projectiles can trigger dodging.
-                if (blob.colorClass != 1) continue;
+                // Both observed projectile colors can be tracked. White objects
+                // must pass stricter geometry and trajectory checks below.
+                if (blob.colorClass != 1 && blob.colorClass != 2) continue;
                 int match = -1;
                 float minDistance = Float.MAX_VALUE;
                 for (int i = 0; i < previousBlobs.size(); i++) {
@@ -253,7 +257,8 @@ public class ScreenCaptureService extends Service {
                 // A compact projectile should have a reasonably balanced bounding box.
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
                         / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
-                if (shapeRatio > 4.5f) continue;
+                float maxShapeRatio = blob.colorClass == 2 ? 3.2f : 4.5f;
+                if (shapeRatio > maxShapeRatio) continue;
                 used[match] = true;
                 // The distance limit was already enforced while matching. Do not
                 // apply a second, smaller fixed limit here: it made valid tracks
@@ -269,17 +274,22 @@ public class ScreenCaptureService extends Service {
                 if (t < 0.015f || t > 1.35f) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
-                if (missDistance > collisionRadius) continue;
-                // Require a compact projectile-like shape, not a long health bar or robot.
-                if (blob.area > 40 || blob.area < 1) continue;
-                if (blob.boxW > 9 || blob.boxH > 9) continue;
+                float allowedMissDistance = collisionRadius
+                        * (blob.colorClass == 2 ? 0.82f : 1.0f);
+                if (missDistance > allowedMissDistance) continue;
+                // White flashes are more common than white shots, so require
+                // a smaller and more compact white object.
+                int maxArea = blob.colorClass == 2 ? 26 : 40;
+                int maxBox = blob.colorClass == 2 ? 8 : 9;
+                if (blob.area > maxArea || blob.area < 1) continue;
+                if (blob.boxW > maxBox || blob.boxH > maxBox) continue;
                 // Ignore particles inside the player's own aura, but keep the
                 // exclusion tighter so nearby incoming shots are not discarded.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
                         < Math.min(width, height) * 0.025f) continue;
                 collisionCandidates++;
                 boolean continuesCurrentTrack = false;
-                if (sameThreatFrames > 0) {
+                if (sameThreatFrames > 0 && threatColorClass == blob.colorClass) {
                     float predictionDt = dt * (missedThreatFrames + 1);
                     float predictedX = threatX + threatVx * predictionDt;
                     float predictedY = threatY + threatVy * predictionDt;
@@ -291,12 +301,18 @@ public class ScreenCaptureService extends Service {
                     float speedRatio = oldSpeed > 0 ? speed / oldSpeed : 0f;
                     float expectedImpact = Math.max(0f, threatTime - predictionDt);
                     float impactError = Math.abs(t - expectedImpact);
-                    float allowedError = minDimension
-                            * (missedThreatFrames > 0 ? 0.060f : 0.052f);
+                    float allowedError = minDimension * (blob.colorClass == 2
+                            ? (missedThreatFrames > 0 ? 0.045f : 0.038f)
+                            : (missedThreatFrames > 0 ? 0.060f : 0.052f));
+                    float minDirection = blob.colorClass == 2 ? 0.86f : 0.72f;
+                    float minSpeedRatio = blob.colorClass == 2 ? 0.65f : 0.50f;
+                    float maxSpeedRatio = blob.colorClass == 2 ? 1.55f : 2.00f;
+                    float maxImpactError = blob.colorClass == 2 ? 0.18f : 0.28f;
                     continuesCurrentTrack = trajectoryError < allowedError
-                            && directionAgreement > 0.72f
-                            && speedRatio > 0.50f && speedRatio < 2.00f
-                            && impactError < (missedThreatFrames > 0 ? 0.36f : 0.28f);
+                            && directionAgreement > minDirection
+                            && speedRatio > minSpeedRatio && speedRatio < maxSpeedRatio
+                            && impactError < (missedThreatFrames > 0
+                                    ? maxImpactError + 0.06f : maxImpactError);
                 }
 
                 // Prefer a candidate that continues the already-confirming
@@ -305,12 +321,14 @@ public class ScreenCaptureService extends Service {
                     if (!bestIsContinuation || t < bestT) {
                         bestT = t; bestX = blob.x; bestY = blob.y;
                         bestVx = vx; bestVy = vy;
+                        bestColorClass = blob.colorClass;
                         bestIsContinuation = true;
                         foundThreat = true;
                     }
                 } else if (!bestIsContinuation && t < bestT) {
                     bestT = t; bestX = blob.x; bestY = blob.y;
                     bestVx = vx; bestVy = vy;
+                    bestColorClass = blob.colorClass;
                     foundThreat = true;
                 }
             }
@@ -334,16 +352,24 @@ public class ScreenCaptureService extends Service {
                 // that happen to cross the same screen area for a frame.
                 float expectedThreatTime = Math.max(0f, threatTime - predictionDt);
                 float impactTimeError = Math.abs(bestT - expectedThreatTime);
+                boolean whiteTrack = bestColorClass == 2;
                 float allowedError = Math.min(width, height)
-                        * (missedThreatFrames > 0 ? 0.060f : 0.052f);
+                        * (whiteTrack ? 0.038f : 0.052f);
+                float minDirection = whiteTrack ? 0.86f : 0.72f;
+                float minSpeedRatio = whiteTrack ? 0.65f : 0.50f;
+                float maxSpeedRatio = whiteTrack ? 1.55f : 2.00f;
+                float maxImpactError = whiteTrack ? 0.18f : 0.28f;
                 boolean sameTrack = sameThreatFrames > 0
+                        && bestColorClass == threatColorClass
                         && trajectoryError < allowedError
-                        && directionAgreement > 0.72f
-                        && speedRatio > 0.50f && speedRatio < 2.00f
-                        && impactTimeError < (missedThreatFrames > 0 ? 0.36f : 0.28f);
+                        && directionAgreement > minDirection
+                        && speedRatio > minSpeedRatio && speedRatio < maxSpeedRatio
+                        && impactTimeError < (missedThreatFrames > 0
+                                ? maxImpactError + 0.06f : maxImpactError);
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
+                threatColorClass = bestColorClass;
             } else {
                 // Keep a confirmed track through one dropped frame caused by
                 // particles, animation or temporary occlusion. The next detection
@@ -352,6 +378,7 @@ public class ScreenCaptureService extends Service {
                 if (missedThreatFrames > 1) {
                     sameThreatFrames = 0;
                     threatX = threatY = threatVx = threatVy = threatTime = 0;
+                    threatColorClass = 0;
                     lockedDodgeX = lockedDodgeY = 0;
                     dodgeLockUntil = 0;
                     dodgeSentForThreat = false;
@@ -400,11 +427,11 @@ public class ScreenCaptureService extends Service {
                     lockedDodgeY = dodgeY;
                     dodgeLockUntil = now + 1100;
                 }
-                status += earlyDodge
-                        ? "Опасная траектория подтверждена. Раннее уклонение. "
-                        : "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
+                status += (threatColorClass == 2 ? "Белый снаряд " : "Оранжевый снаряд ")
+                        + (earlyDodge ? "подтверждён. Раннее уклонение. "
+                        : "движется к игроку. Подтверждение: " + sameThreatFrames
                                 + "/2; столкновение через "
-                        + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
+                        + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.");
                 if (threatTime <= 1.25f && !dodgeSentForThreat && now - lastDodge > 500
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
