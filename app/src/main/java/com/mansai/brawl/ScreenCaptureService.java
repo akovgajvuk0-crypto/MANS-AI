@@ -118,10 +118,9 @@ public class ScreenCaptureService extends Service {
             int pixelStride = plane.getPixelStride(), rowStride = plane.getRowStride();
             int width = image.getWidth(), height = image.getHeight();
             int sx = Math.max(1, width / GRID_W), sy = Math.max(1, height / GRID_H);
-            // Keep color families in separate masks encoded as one byte grid:
-            // 1=orange/yellow shots, 2=bright white projectiles/trails,
-            // 3=red projectiles, 4=other saturated colors.
-            // This prevents an orange shot from merging with the robot's large red glow.
+            // Keep the two projectile colors seen in the training recording
+            // in separate classes: 1=orange/yellow shots, 2=bright white shots
+            // and their trails. This prevents either from merging with the robot's glow.
             byte[][] colorMask = new byte[GRID_H][GRID_W];
             boolean[][] greenMask = new boolean[GRID_H][GRID_W];
 
