@@ -115,6 +115,11 @@ public class MainActivity extends Activity {
             stopMansAi();
             return;
         }
+        if (!MansAccessibilityService.isConnected()) {
+            status.setText("Нет доступа к управлению. Нажми «НАСТРОИТЬ ДОСТУП», включи MANS-AI и вернись сюда.");
+            updateControls();
+            return;
+        }
         if (projectionManager != null) {
             startActivityForResult(projectionManager.createScreenCaptureIntent(), CAPTURE_REQUEST);
         } else {
@@ -151,8 +156,10 @@ public class MainActivity extends Activity {
         if (autoStatus == null || runButton == null) return;
         boolean enabled = getSharedPreferences("mansai", MODE_PRIVATE)
                 .getBoolean("auto_enabled", false);
-        autoStatus.setText("АВТОМАНС: " + (enabled ? "ВКЛЮЧЁН" : "ВЫКЛЮЧЕН"));
-        autoStatus.setTextColor(enabled ? 0xFF75F0A5 : 0xFFFFC56B);
+        boolean accessReady = MansAccessibilityService.isConnected();
+        autoStatus.setText("АВТОМАНС: " + (enabled ? "ВКЛ" : "ВЫКЛ")
+                + "  •  ДОСТУП: " + (accessReady ? "ЕСТЬ" : "НЕТ"));
+        autoStatus.setTextColor(accessReady && enabled ? 0xFF75F0A5 : 0xFFFFC56B);
         runButton.setText(enabled ? "ОСТАНОВИТЬ MANS-AI" : "ЗАПУСТИТЬ MANS-AI");
         runButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
                 enabled ? 0xFF8E3038 : 0xFF287A55));
@@ -161,6 +168,15 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == CAPTURE_REQUEST && resultCode == RESULT_OK && data != null) {
+            if (!MansAccessibilityService.isConnected()) {
+                getSharedPreferences("mansai", MODE_PRIVATE).edit()
+                        .putBoolean("auto_enabled", false)
+                        .putString("analysis", "Служба управления не подключена. Включи доступ и запусти MANS-AI снова.")
+                        .apply();
+                status.setText("Служба управления отключена. Нажми «НАСТРОИТЬ ДОСТУП» и включи MANS-AI.");
+                updateControls();
+                return;
+            }
             getSharedPreferences("mansai", MODE_PRIVATE).edit()
                     .putBoolean("auto_enabled", true)
                     .putString("analysis", "Захват экрана запущен. Идёт экспериментальный анализ.")
