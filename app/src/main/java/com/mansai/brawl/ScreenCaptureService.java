@@ -24,7 +24,7 @@ import java.util.List;
 public class ScreenCaptureService extends Service {
     private static final String CHANNEL = "mansai_capture";
     private static final int GRID_W = 384, GRID_H = 216;
-    private static final float MIN_SPEED = 70f;
+    private static final float MIN_SPEED = 35f;
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -195,8 +195,8 @@ public class ScreenCaptureService extends Service {
             float minDimension = Math.min(width, height);
             // Ignore animated arena decorations and interface elements far from
             // the player. Only track shots in the player's active danger zone.
-            float trackingRadius = minDimension * 0.48f;
-            float selfEffectRadius = minDimension * 0.045f;
+            float trackingRadius = minDimension * 0.52f;
+            float selfEffectRadius = minDimension * 0.035f;
             List<Blob> nearbyBlobs = new ArrayList<>();
             int orangeObjects = 0, whiteObjects = 0;
             for (Blob blob : blobs) {
@@ -212,13 +212,15 @@ public class ScreenCaptureService extends Service {
             boolean[] used = new boolean[previousBlobs.size()];
             boolean foundThreat = false;
             int movingCandidates = 0;
+            int towardPlayerCandidates = 0;
+            int collisionCandidates = 0;
             // Scale the matching window with elapsed time, but keep a hard cap
             // so nearby unrelated effects cannot be paired as the same shot.
             float maxMatchDistance = Math.min(minDimension * 0.20f,
                     Math.max(minDimension * 0.05f, dt * minDimension * 1.60f));
             float bestT = Float.MAX_VALUE, bestX = 0, bestY = 0, bestVx = 0, bestVy = 0;
             boolean bestIsContinuation = false;
-            float collisionRadius = Math.min(width, height) * 0.075f;
+            float collisionRadius = Math.min(width, height) * 0.10f;
 
             for (Blob blob : blobs) {
                 int match = -1;
@@ -246,7 +248,7 @@ public class ScreenCaptureService extends Service {
                 // A compact projectile should have a reasonably balanced bounding box.
                 float shapeRatio = Math.max(blob.boxW, blob.boxH)
                         / (float) Math.max(1, Math.min(blob.boxW, blob.boxH));
-                if (shapeRatio > 3.5f) continue;
+                if (shapeRatio > 4.5f) continue;
                 used[match] = true;
                 // The distance limit was already enforced while matching. Do not
                 // apply a second, smaller fixed limit here: it made valid tracks
@@ -257,15 +259,17 @@ public class ScreenCaptureService extends Service {
                 float speed2 = vx * vx + vy * vy;
                 float dot = rx * vx + ry * vy;
                 if (dot <= 0) continue;
+                towardPlayerCandidates++;
                 float t = dot / speed2;
-                if (t < 0.025f || t > 0.85f) continue;
+                if (t < 0.015f || t > 1.00f) continue;
                 float missX = rx - vx * t, missY = ry - vy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 if (missDistance > collisionRadius) continue;
+                collisionCandidates++;
 
                 // Require a compact projectile-like shape, not a long health bar or robot.
-                if (blob.area > 32 || blob.area < 1) continue;
-                if (blob.boxW > 8 || blob.boxH > 8) continue;
+                if (blob.area > 48 || blob.area < 1) continue;
+                if (blob.boxW > 10 || blob.boxH > 10) continue;
                 // Ignore particles inside the player's own aura, but keep the
                 // exclusion tighter so nearby incoming shots are not discarded.
                 if (Math.hypot(blob.x - playerX, blob.y - playerY)
@@ -284,11 +288,11 @@ public class ScreenCaptureService extends Service {
                     float expectedImpact = Math.max(0f, threatTime - predictionDt);
                     float impactError = Math.abs(t - expectedImpact);
                     float allowedError = minDimension
-                            * (missedThreatFrames > 0 ? 0.055f : 0.035f);
+                            * (missedThreatFrames > 0 ? 0.080f : 0.060f);
                     continuesCurrentTrack = trajectoryError < allowedError
-                            && directionAgreement > 0.72f
-                            && speedRatio > 0.45f && speedRatio < 2.20f
-                            && impactError < (missedThreatFrames > 0 ? 0.28f : 0.20f);
+                            && directionAgreement > 0.55f
+                            && speedRatio > 0.35f && speedRatio < 2.80f
+                            && impactError < (missedThreatFrames > 0 ? 0.45f : 0.35f);
                 }
 
                 // Prefer a candidate that continues the already-confirming
@@ -327,12 +331,12 @@ public class ScreenCaptureService extends Service {
                 float expectedThreatTime = Math.max(0f, threatTime - predictionDt);
                 float impactTimeError = Math.abs(bestT - expectedThreatTime);
                 float allowedError = Math.min(width, height)
-                        * (missedThreatFrames > 0 ? 0.055f : 0.035f);
+                        * (missedThreatFrames > 0 ? 0.080f : 0.060f);
                 boolean sameTrack = sameThreatFrames > 0
                         && trajectoryError < allowedError
-                        && directionAgreement > 0.72f
-                        && speedRatio > 0.45f && speedRatio < 2.20f
-                        && impactTimeError < (missedThreatFrames > 0 ? 0.28f : 0.20f);
+                        && directionAgreement > 0.55f
+                        && speedRatio > 0.35f && speedRatio < 2.80f
+                        && impactTimeError < (missedThreatFrames > 0 ? 0.45f : 0.35f);
                 sameThreatFrames = sameTrack ? sameThreatFrames + 1 : 1;
                 threatX = bestX; threatY = bestY;
                 threatVx = bestVx; threatVy = bestVy; threatTime = bestT;
@@ -351,10 +355,11 @@ public class ScreenCaptureService extends Service {
             if (foundThreat) missedThreatFrames = 0;
             previousBlobs = blobs;
 
-            boolean confirmed = foundThreat && sameThreatFrames >= 3;
+            boolean confirmed = foundThreat && sameThreatFrames >= 2;
             String status = "Игрок найден; оранж.: " + orangeObjects
                     + ", белые: " + whiteObjects
-                    + "\nВ зоне риска движущихся: " + movingCandidates + "\n";
+                    + "\nДвижутся: " + movingCandidates + "; к игроку: "
+                    + towardPlayerCandidates + "; опасные: " + collisionCandidates + "\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
                 if (speed < MIN_SPEED) {
@@ -388,7 +393,7 @@ public class ScreenCaptureService extends Service {
                 status += "Снаряд движется к игроку. Подтверждение: " + sameThreatFrames
                         + "/3; столкновение через "
                         + String.format(java.util.Locale.US, "%.2f", threatTime) + " с.";
-                if (threatTime <= 0.58f && now - lastDodge > 420
+                if (threatTime <= 0.72f && now - lastDodge > 320
                         && getSharedPreferences("mansai", MODE_PRIVATE)
                         .getBoolean("auto_enabled", false)) {
                     boolean sent = MansAccessibilityService.moveJoystick(dodgeX, dodgeY, 270);
@@ -485,7 +490,7 @@ public class ScreenCaptureService extends Service {
                     }
                 }
                 int boxW = maxX - minX + 1, boxH = maxY - minY + 1;
-                if (area >= 1 && area <= 32 && boxW <= 8 && boxH <= 8) {
+                if (area >= 1 && area <= 48 && boxW <= 10 && boxH <= 10) {
                     result.add(new Blob((sumX / (float) area) * sx,
                             (sumY / (float) area) * sy, area, boxW, boxH, colorClass));
                 }
