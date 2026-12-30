@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(0xFF10131B);
 
         TextView title = new TextView(this);
-        title.setText("MANS-AI");
+        title.setText("MANS-AI  •  COLT");
         title.setTextColor(Color.WHITE);
         title.setTextSize(28);
         title.setGravity(Gravity.CENTER);
@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
         root.addView(title, new LinearLayout.LayoutParams(-1, dp(48)));
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("SAFE DODGE LAB  •  EXPERIMENTAL");
+        subtitle.setText("COLT MAIN  •  SAFE DODGE  •  EXPERIMENTAL");
         subtitle.setTextColor(0xFF8DA4C8);
         subtitle.setTextSize(11);
         subtitle.setGravity(Gravity.CENTER);
@@ -94,7 +94,7 @@ public class MainActivity extends Activity {
         root.addView(status, new LinearLayout.LayoutParams(-1, dp(88)));
 
         TextView note = new TextView(this);
-        note.setText("Важно: экспериментальный детектор может ошибаться. Проверяй автоуклонение сначала только в тренировочной комнате.");
+        note.setText("РЕЖИМ КОЛЬТА: отслеживание движения игрока и прогноз пересечения траекторий снарядов. Детектор не умеет надёжно определять команду или бойца по цвету. Важно: Android может отменять уже удерживаемые касания при автоматическом жесте — сначала проверяй в тренировочной комнате.");
         note.setTextColor(0xFFFFC56B);
         note.setTextSize(11);
         note.setPadding(dp(4), dp(10), dp(4), dp(4));
@@ -179,7 +179,7 @@ public class MainActivity extends Activity {
             }
             getSharedPreferences("mansai", MODE_PRIVATE).edit()
                     .putBoolean("auto_enabled", true)
-                    .putString("analysis", "Захват экрана запущен. Идёт экспериментальный анализ.")
+                    .putString("analysis", "COLT MODE запущен. Отслеживаю движение игрока и опасные траектории.")
                     .apply();
             Intent service = new Intent(this, ScreenCaptureService.class);
             service.putExtra("resultCode", resultCode);
