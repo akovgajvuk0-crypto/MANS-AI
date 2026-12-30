@@ -33,6 +33,11 @@ public class ScreenCaptureService extends Service {
     private Handler handler;
     private long lastAnalysis, lastDodge;
     private float trackedPlayerX, trackedPlayerY;
+    // Estimate the player's own movement so collision prediction uses relative motion.
+    private float trackedPlayerVx, trackedPlayerVy;
+    private float lastDetectedPlayerX, lastDetectedPlayerY;
+    private long lastPlayerMotionSample;
+    private boolean hasPlayerMotionSample;
     private long playerAnchorLastSeen;
     private boolean hasPlayerAnchor;
     private List<Blob> previousBlobs = new ArrayList<>();
@@ -102,6 +107,10 @@ public class ScreenCaptureService extends Service {
         dodgeSentForThreat = false;
         threatColorClass = 0;
         trackedPlayerX = trackedPlayerY = 0;
+        trackedPlayerVx = trackedPlayerVy = 0;
+        lastDetectedPlayerX = lastDetectedPlayerY = 0;
+        lastPlayerMotionSample = 0;
+        hasPlayerMotionSample = false;
         playerAnchorLastSeen = 0;
         hasPlayerAnchor = false;
     }
@@ -192,6 +201,33 @@ public class ScreenCaptureService extends Service {
             List<Blob> blobs = findBlobs(colorMask, sx, sy);
             float[] detectedPlayer = findPlayerAnchor(greenMask, sx, sy, width, height);
             if (detectedPlayer != null) {
+                // Measure player movement from the raw name-tag anchor. This lets
+                // the predictor account for strafing instead of treating Colt as stationary.
+                if (hasPlayerMotionSample && now - lastPlayerMotionSample <= 450) {
+                    float motionDt = Math.max(0.055f,
+                            Math.min(0.35f, (now - lastPlayerMotionSample) / 1000f));
+                    float rawVx = (detectedPlayer[0] - lastDetectedPlayerX) / motionDt;
+                    float rawVy = (detectedPlayer[1] - lastDetectedPlayerY) / motionDt;
+                    float rawSpeed = (float) Math.hypot(rawVx, rawVy);
+                    float maxPlayerSpeed = Math.min(width, height) * 1.8f;
+                    if (rawSpeed > maxPlayerSpeed) {
+                        rawVx *= maxPlayerSpeed / rawSpeed;
+                        rawVy *= maxPlayerSpeed / rawSpeed;
+                    }
+                    trackedPlayerVx = trackedPlayerVx * 0.55f + rawVx * 0.45f;
+                    trackedPlayerVy = trackedPlayerVy * 0.55f + rawVy * 0.45f;
+                    if (Math.hypot(trackedPlayerVx, trackedPlayerVy)
+                            < Math.min(width, height) * 0.025f) {
+                        trackedPlayerVx *= 0.55f;
+                        trackedPlayerVy *= 0.55f;
+                    }
+                } else {
+                    trackedPlayerVx = trackedPlayerVy = 0;
+                }
+                lastDetectedPlayerX = detectedPlayer[0];
+                lastDetectedPlayerY = detectedPlayer[1];
+                lastPlayerMotionSample = now;
+                hasPlayerMotionSample = true;
                 if (!hasPlayerAnchor || now - playerAnchorLastSeen > 1500) {
                     trackedPlayerX = detectedPlayer[0];
                     trackedPlayerY = detectedPlayer[1];
@@ -201,9 +237,18 @@ public class ScreenCaptureService extends Service {
                 }
                 hasPlayerAnchor = true;
                 playerAnchorLastSeen = now;
+            } else if (hasPlayerMotionSample) {
+                long motionAge = now - lastPlayerMotionSample;
+                if (motionAge > 450) trackedPlayerVx = trackedPlayerVy = 0;
+                else {
+                    trackedPlayerVx *= 0.82f;
+                    trackedPlayerVy *= 0.82f;
+                }
             }
             boolean playerLocated = hasPlayerAnchor && now - playerAnchorLastSeen <= 1500;
             if (!playerLocated) {
+                trackedPlayerVx = trackedPlayerVy = 0;
+                hasPlayerMotionSample = false;
                 sameThreatFrames = 0;
                 missedThreatFrames = 0;
                 threatColorClass = 0;
@@ -285,14 +330,20 @@ public class ScreenCaptureService extends Service {
                 // mathematically impossible at the actual capture interval.
                 movingCandidates++;
 
+                // Relative velocity is projectile velocity minus Colt's velocity.
+                // A bullet that misses a stationary point may still hit a strafing player,
+                // and a bullet aimed at the old position may pass behind a moving Colt.
+                float relativeVx = vx - trackedPlayerVx;
+                float relativeVy = vy - trackedPlayerVy;
                 float rx = playerX - blob.x, ry = playerY - blob.y;
-                float speed2 = vx * vx + vy * vy;
-                float dot = rx * vx + ry * vy;
+                float speed2 = relativeVx * relativeVx + relativeVy * relativeVy;
+                if (speed2 < MIN_SPEED * MIN_SPEED) continue;
+                float dot = rx * relativeVx + ry * relativeVy;
                 if (dot <= 0) continue;
                 towardPlayerCandidates++;
                 float t = dot / speed2;
                 if (t < 0.015f || t > 1.35f) continue;
-                float missX = rx - vx * t, missY = ry - vy * t;
+                float missX = rx - relativeVx * t, missY = ry - relativeVy * t;
                 float missDistance = (float) Math.hypot(missX, missY);
                 float allowedMissDistance = collisionRadius
                         * (blob.colorClass == 1 ? 1.0f : 0.82f);
@@ -421,10 +472,13 @@ public class ScreenCaptureService extends Service {
             boolean earlyDodge = foundThreat && sameThreatFrames >= 2
                     && threatTime <= 1.25f;
             boolean confirmed = foundThreat && sameThreatFrames >= 2;
-            String status = "Игрок найден; оранж.: " + orangeObjects
-                    + ", белые: " + whiteObjects + ", другие цвета: " + otherColorObjects
+            float playerMoveSpeed = (float) Math.hypot(trackedPlayerVx, trackedPlayerVy);
+            String status = "КОЛЬТ найден; объекты: оранж. " + orangeObjects
+                    + ", белые " + whiteObjects + ", другие " + otherColorObjects
                     + "\nДвижутся: " + movingCandidates + "; к игроку: "
-                    + towardPlayerCandidates + "; опасные: " + collisionCandidates + "\n";
+                    + towardPlayerCandidates + "; пересекают путь: " + collisionCandidates
+                    + "\nСкорость движения игрока: "
+                    + String.format(java.util.Locale.US, "%.0f", playerMoveSpeed) + " px/s\n";
             if (confirmed) {
                 float speed = (float) Math.hypot(threatVx, threatVy);
                 if (speed < MIN_SPEED) {
@@ -442,8 +496,15 @@ public class ScreenCaptureService extends Service {
                     dodgeX = lockedDodgeX;
                     dodgeY = lockedDodgeY;
                 } else {
-                    float perpX = -threatVy / speed;
-                    float perpY = threatVx / speed;
+                    // Escape perpendicular to the incoming path relative to the
+                    // player's current strafe, not merely the projectile's screen vector.
+                    float relativeThreatVx = threatVx - trackedPlayerVx;
+                    float relativeThreatVy = threatVy - trackedPlayerVy;
+                    float relativeThreatSpeed = (float) Math.hypot(
+                            relativeThreatVx, relativeThreatVy);
+                    if (relativeThreatSpeed < MIN_SPEED) relativeThreatSpeed = speed;
+                    float perpX = -relativeThreatVy / relativeThreatSpeed;
+                    float perpY = relativeThreatVx / relativeThreatSpeed;
                     float sideA = routeClearance(playerX, playerY, perpX, perpY,
                             width, height, buffer, rowStride, pixelStride);
                     float sideB = routeClearance(playerX, playerY, -perpX, -perpY,
