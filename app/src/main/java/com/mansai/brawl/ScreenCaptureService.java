@@ -21,12 +21,21 @@ import android.os.IBinder;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class ScreenCaptureService extends Service {
     private static final String CHANNEL = "mansai_capture";
     private static final int GRID_W = 384, GRID_H = 216;
     private static final float MIN_SPEED = 35f;
+
+    // Reuse frame-analysis buffers. Reallocating these 384x216 grids and BFS
+    // queues for every frame creates avoidable garbage collection pressure.
+    private final byte[][] colorMask = new byte[GRID_H][GRID_W];
+    private final boolean[][] greenMask = new boolean[GRID_H][GRID_W];
+    private final boolean[][] blobSeen = new boolean[GRID_H][GRID_W];
+    private final int[] blobQueueX = new int[GRID_W * GRID_H];
+    private final int[] blobQueueY = new int[GRID_W * GRID_H];
 
     private MediaProjection projection;
     private VirtualDisplay display;
@@ -220,8 +229,7 @@ public class ScreenCaptureService extends Service {
             // 4=purple, 5=blue/cyan, 6=yellow, 7=green.
             // Color is only a first-stage candidate: movement and predicted
             // collision with the player are required before any dodge is sent.
-            byte[][] colorMask = new byte[GRID_H][GRID_W];
-            boolean[][] greenMask = new boolean[GRID_H][GRID_W];
+            // Buffers are reused; every scanned cell is overwritten below.
 
             // Sample four points per grid cell so tiny shots do not disappear
             // between samples when the 2400x1080 screen is reduced to 384x216.
@@ -285,6 +293,7 @@ public class ScreenCaptureService extends Service {
                     else if (blueVotes > 0) colorMask[gy][gx] = 5;
                     else if (yellowVotes > 0) colorMask[gy][gx] = 6;
                     else if (greenVotes > 0) colorMask[gy][gx] = 7;
+                    else colorMask[gy][gx] = 0;
                     greenMask[gy][gx] = greenVotes > 0;
                 }
             }
@@ -703,8 +712,9 @@ public class ScreenCaptureService extends Service {
 
     private List<Blob> findBlobs(byte[][] mask, float scaleX, float scaleY) {
         List<Blob> result = new ArrayList<>();
-        boolean[][] seen = new boolean[GRID_H][GRID_W];
-        int[] qx = new int[GRID_W * GRID_H], qy = new int[GRID_W * GRID_H];
+        boolean[][] seen = blobSeen;
+        for (int row = 0; row < GRID_H; row++) Arrays.fill(seen[row], false);
+        int[] qx = blobQueueX, qy = blobQueueY;
         for (int y = 8; y < GRID_H - 18; y++) {
             for (int x = 4; x < GRID_W - 4; x++) {
                 if (mask[y][x] == 0 || seen[y][x]) continue;
