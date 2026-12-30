@@ -6,12 +6,14 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.view.Display;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -31,6 +33,10 @@ public class ScreenCaptureService extends Service {
     private ImageReader reader;
     private HandlerThread thread;
     private Handler handler;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayListener;
+    private int captureWidth, captureHeight, captureRotation = -1, captureDensityDpi;
+    private long lastOrientationWarning;
     private long lastAnalysis, lastDodge;
     private float trackedPlayerX, trackedPlayerY;
     // Estimate the player's own movement so collision prediction uses relative motion.
@@ -83,18 +89,82 @@ public class ScreenCaptureService extends Service {
             @Override public void onStop() { stopSelf(); }
         }, handler);
 
-        int width = getResources().getDisplayMetrics().widthPixels;
-        int height = getResources().getDisplayMetrics().heightPixels;
+        displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        Display physicalDisplay = displayManager != null
+                ? displayManager.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        Point realSize = new Point();
+        if (physicalDisplay != null) physicalDisplay.getRealSize(realSize);
+        int width = realSize.x > 0 ? realSize.x : getResources().getDisplayMetrics().widthPixels;
+        int height = realSize.y > 0 ? realSize.y : getResources().getDisplayMetrics().heightPixels;
+        captureDensityDpi = getResources().getDisplayMetrics().densityDpi;
+        captureWidth = width;
+        captureHeight = height;
+        captureRotation = physicalDisplay != null ? physicalDisplay.getRotation() : -1;
         reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
         reader.setOnImageAvailableListener(this::analyzeFrame, handler);
         display = projection.createVirtualDisplay("MANS-AI", width, height,
-                getResources().getDisplayMetrics().densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+                captureDensityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.getSurface(), null, handler);
+
+        // The app UI is portrait, but Brawl Stars rotates the physical display
+        // to landscape. Rebuild the mirrored surface when that rotation happens.
+        displayListener = new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int displayId) {}
+            @Override public void onDisplayRemoved(int displayId) {}
+            @Override public void onDisplayChanged(int displayId) {
+                if (displayId == Display.DEFAULT_DISPLAY && handler != null) {
+                    handler.post(ScreenCaptureService.this::updateCaptureDisplay);
+                }
+            }
+        };
+        if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
         resetTracking();
         getSharedPreferences("mansai", MODE_PRIVATE).edit()
                 .putString("analysis", "Захват активен. Сканирование цветных движущихся объектов...")
                 .apply();
         return START_NOT_STICKY;
+    }
+
+    private void updateCaptureDisplay() {
+        if (displayManager == null || display == null || handler == null) return;
+        Display physicalDisplay = displayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        if (physicalDisplay == null) return;
+
+        Point realSize = new Point();
+        physicalDisplay.getRealSize(realSize);
+        int width = Math.max(1, realSize.x);
+        int height = Math.max(1, realSize.y);
+        int rotation = physicalDisplay.getRotation();
+        int densityDpi = getResources().getDisplayMetrics().densityDpi;
+        boolean sizeChanged = width != captureWidth || height != captureHeight
+                || densityDpi != captureDensityDpi;
+        boolean rotationChanged = rotation != captureRotation;
+        if (!sizeChanged && !rotationChanged) return;
+
+        if (sizeChanged) {
+            ImageReader oldReader = reader;
+            ImageReader newReader = ImageReader.newInstance(
+                    width, height, PixelFormat.RGBA_8888, 3);
+            newReader.setOnImageAvailableListener(this::analyzeFrame, handler);
+            reader = newReader;
+            display.resize(width, height, densityDpi);
+            display.setSurface(newReader.getSurface());
+            if (oldReader != null) {
+                oldReader.setOnImageAvailableListener(null, null);
+                oldReader.close();
+            }
+            captureWidth = width;
+            captureHeight = height;
+            captureDensityDpi = densityDpi;
+        }
+
+        captureRotation = rotation;
+        lastAnalysis = 0;
+        resetTracking();
+        getSharedPreferences("mansai", MODE_PRIVATE).edit()
+                .putString("analysis", "Поворот экрана обнаружен. Захват перестроен: "
+                        + width + "×" + height + ". Жду устойчивую картинку игры.")
+                .apply();
     }
 
     private void resetTracking() {
@@ -130,7 +200,22 @@ public class ScreenCaptureService extends Service {
             ByteBuffer buffer = plane.getBuffer();
             int pixelStride = plane.getPixelStride(), rowStride = plane.getRowStride();
             int width = image.getWidth(), height = image.getHeight();
-            int sx = Math.max(1, width / GRID_W), sy = Math.max(1, height / GRID_H);
+            // The game is landscape. Do not issue joystick commands while the
+            // mirrored display is still in the portrait app orientation.
+            if (width < height * 1.15f) {
+                resetTracking();
+                if (now - lastOrientationWarning > 900) {
+                    lastOrientationWarning = now;
+                    getSharedPreferences("mansai", MODE_PRIVATE).edit()
+                            .putString("analysis", "Жду горизонтальный экран Brawl Stars. Джойстик не трогаю.")
+                            .apply();
+                }
+                return;
+            }
+            // Floating-point mapping covers the complete captured frame. Integer
+            // division here used to crop the right/bottom edge on many resolutions.
+            float scaleX = width / (float) GRID_W;
+            float scaleY = height / (float) GRID_H;
             // Projectile color classes: 1=orange, 2=white, 3=red,
             // 4=purple, 5=blue/cyan, 6=yellow, 7=green.
             // Color is only a first-stage candidate: movement and predicted
@@ -140,16 +225,22 @@ public class ScreenCaptureService extends Service {
 
             // Sample four points per grid cell so tiny shots do not disappear
             // between samples when the 2400x1080 screen is reduced to 384x216.
-            int ox1 = Math.max(0, sx / 4), ox2 = Math.min(sx - 1, (sx * 3) / 4);
-            int oy1 = Math.max(0, sy / 4), oy2 = Math.min(sy - 1, (sy * 3) / 4);
             for (int gy = 8; gy < GRID_H - 18; gy++) {
                 float normY = gy / (float) GRID_H;
                 if (normY < 0.12f || normY > 0.88f) continue;
-                int yBase = gy * sy;
+                int yBase = Math.min(height - 1, (int) (gy * scaleY));
+                int yEnd = Math.max(yBase, Math.min(height - 1,
+                        (int) ((gy + 1) * scaleY) - 1));
+                int oy1 = yBase + (yEnd - yBase) / 4;
+                int oy2 = yBase + ((yEnd - yBase) * 3) / 4;
                 for (int gx = 4; gx < GRID_W - 4; gx++) {
                     float normX = gx / (float) GRID_W;
                     if (normX < 0.10f || normX > 0.90f) continue;
-                    int xBase = gx * sx;
+                    int xBase = Math.min(width - 1, (int) (gx * scaleX));
+                    int xEnd = Math.max(xBase, Math.min(width - 1,
+                            (int) ((gx + 1) * scaleX) - 1));
+                    int ox1 = xBase + (xEnd - xBase) / 4;
+                    int ox2 = xBase + ((xEnd - xBase) * 3) / 4;
                     int orangeVotes = 0, whiteVotes = 0, redVotes = 0;
                     int purpleVotes = 0, blueVotes = 0, yellowVotes = 0, greenVotes = 0;
                     for (int sample = 0; sample < 4; sample++) {
@@ -198,8 +289,8 @@ public class ScreenCaptureService extends Service {
                 }
             }
 
-            List<Blob> blobs = findBlobs(colorMask, sx, sy);
-            float[] detectedPlayer = findPlayerAnchor(greenMask, sx, sy, width, height);
+            List<Blob> blobs = findBlobs(colorMask, scaleX, scaleY);
+            float[] detectedPlayer = findPlayerAnchor(greenMask, scaleX, scaleY, width, height);
             if (detectedPlayer != null) {
                 // Measure player movement from the raw name-tag anchor. This lets
                 // the predictor account for strafing instead of treating Colt as stationary.
@@ -245,7 +336,9 @@ public class ScreenCaptureService extends Service {
                     trackedPlayerVy *= 0.82f;
                 }
             }
-            boolean playerLocated = hasPlayerAnchor && now - playerAnchorLastSeen <= 1500;
+            // A stale player anchor is unsafe: after half a second without the
+            // green tag, automatic movement is disabled until Colt is reacquired.
+            boolean playerLocated = hasPlayerAnchor && now - playerAnchorLastSeen <= 550;
             if (!playerLocated) {
                 trackedPlayerVx = trackedPlayerVy = 0;
                 hasPlayerMotionSample = false;
@@ -608,7 +701,7 @@ public class ScreenCaptureService extends Service {
         return best;
     }
 
-    private List<Blob> findBlobs(byte[][] mask, int sx, int sy) {
+    private List<Blob> findBlobs(byte[][] mask, float scaleX, float scaleY) {
         List<Blob> result = new ArrayList<>();
         boolean[][] seen = new boolean[GRID_H][GRID_W];
         int[] qx = new int[GRID_W * GRID_H], qy = new int[GRID_W * GRID_H];
@@ -635,15 +728,15 @@ public class ScreenCaptureService extends Service {
                 }
                 int boxW = maxX - minX + 1, boxH = maxY - minY + 1;
                 if (area >= 1 && area <= 48 && boxW <= 10 && boxH <= 10) {
-                    result.add(new Blob((sumX / (float) area) * sx,
-                            (sumY / (float) area) * sy, area, boxW, boxH, colorClass));
+                    result.add(new Blob((sumX / (float) area) * scaleX,
+                            (sumY / (float) area) * scaleY, area, boxW, boxH, colorClass));
                 }
             }
         }
         return result;
     }
 
-    private float[] findPlayerAnchor(boolean[][] greenMask, int sx, int sy,
+    private float[] findPlayerAnchor(boolean[][] greenMask, float scaleX, float scaleY,
                                       int width, int height) {
         // The player's own name is rendered in bright green. Unlike the health bar,
         // the name stays green even when the player's health becomes low.
@@ -699,8 +792,8 @@ public class ScreenCaptureService extends Service {
             int boxW = maxX - minX + 1;
             int boxH = bottom - top + 1;
             float ratio = boxW / (float) Math.max(1, boxH);
-            float centerX = (minX + maxX) * 0.5f * sx;
-            float centerY = (top + bottom) * 0.5f * sy;
+            float centerX = (minX + maxX) * 0.5f * scaleX;
+            float centerY = (top + bottom) * 0.5f * scaleY;
             if (boxW >= 9 && boxW <= 80 && boxH >= 3 && boxH <= 12
                     && ratio >= 1.8f
                     && centerX > width * 0.15f && centerX < width * 0.85f
@@ -710,7 +803,7 @@ public class ScreenCaptureService extends Service {
                     bestScore = score;
                     float anchorX = centerX;
                     // The character stands a short distance below the name tag.
-                    float anchorY = Math.min(height * 0.85f, bottom * sy + height * 0.11f);
+                    float anchorY = Math.min(height * 0.85f, bottom * scaleY + height * 0.11f);
                     best = new float[]{anchorX, anchorY};
                 }
             }
@@ -730,8 +823,15 @@ public class ScreenCaptureService extends Service {
     @Override public void onDestroy() {
         getSharedPreferences("mansai", MODE_PRIVATE).edit().putBoolean("auto_enabled", false).apply();
         resetTracking();
+        if (displayManager != null && displayListener != null) {
+            displayManager.unregisterDisplayListener(displayListener);
+            displayListener = null;
+        }
         if (display != null) display.release();
-        if (reader != null) reader.close();
+        if (reader != null) {
+            reader.setOnImageAvailableListener(null, null);
+            reader.close();
+        }
         if (projection != null) projection.stop();
         if (thread != null) thread.quitSafely();
         super.onDestroy();
