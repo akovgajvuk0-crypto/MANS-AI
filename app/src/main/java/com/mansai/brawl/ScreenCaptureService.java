@@ -271,7 +271,11 @@ public class ScreenCaptureService extends Service {
                         boolean blue = b > 145 && b > r * 1.18f && b > g * 1.08f;
                         boolean yellow = r > 175 && g > 145 && b < 115
                                 && r < g * 1.30f && g > b * 1.35f;
-                        boolean green = g > 175 && g > r * 1.28f && g > b * 1.18f;
+                        // Name-tag green can be softened by video compression,
+                        // scaling and capture color conversion. Use a wider but
+                        // still hue-specific range instead of requiring neon pixels.
+                        boolean green = g > 125 && g > r * 1.18f
+                                && g > b * 1.12f && g - r > 28;
                         if (orange) orangeVotes++;
                         else if (white) whiteVotes++;
                         else if (red) redVotes++;
@@ -280,7 +284,8 @@ public class ScreenCaptureService extends Service {
                         else if (yellow) yellowVotes++;
                         else if (green) greenVotes++;
 
-                        if (g > 190 && g > r * 1.6f + 20f && g > b * 1.5f + 20f) {
+                        if (g > 165 && g > r * 1.42f + 18f
+                                && g > b * 1.32f + 18f) {
                             greenVotes++;
                         }
                     }
@@ -768,7 +773,7 @@ public class ScreenCaptureService extends Service {
             }
             int rowWidth = maxX >= minX ? maxX - minX + 1 : 0;
             // Ignore huge green scenery and isolated interface marks.
-            if (count >= 4 && rowWidth >= 9 && rowWidth <= 80) {
+            if (count >= 2 && rowWidth >= 6 && rowWidth <= 100) {
                 rowMin[y] = minX;
                 rowMax[y] = maxX;
                 rowCount[y] = count;
@@ -804,10 +809,10 @@ public class ScreenCaptureService extends Service {
             float ratio = boxW / (float) Math.max(1, boxH);
             float centerX = (minX + maxX) * 0.5f * scaleX;
             float centerY = (top + bottom) * 0.5f * scaleY;
-            if (boxW >= 9 && boxW <= 80 && boxH >= 3 && boxH <= 12
-                    && ratio >= 1.8f
-                    && centerX > width * 0.15f && centerX < width * 0.85f
-                    && centerY > height * 0.20f && centerY < height * 0.75f) {
+            if (boxW >= 6 && boxW <= 100 && boxH >= 2 && boxH <= 18
+                    && ratio >= 1.25f
+                    && centerX > width * 0.12f && centerX < width * 0.88f
+                    && centerY > height * 0.16f && centerY < height * 0.78f) {
                 int score = votes * boxW;
                 if (score > bestScore) {
                     bestScore = score;
